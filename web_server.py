@@ -12,6 +12,7 @@ from filelock import FileLock, Timeout
 import torch
 from inference import load_model
 from playback import SoloGame
+from rl_env.fast_board import SEASON2_LEAGUE_RULES
 
 ROOT = Path(__file__).resolve().parent
 
@@ -103,7 +104,7 @@ class Playground:
             limit = options.get('max_pieces', 200)
             if type(limit) is not int or not 1 <= limit <= 2000:
                 raise ValueError('max_pieces must be between 1 and 2000')
-            game = SoloGame(model, options.get('seed', 42), limit)
+            game = SoloGame(model, options.get('seed', 42), limit, rules=SEASON2_LEAGUE_RULES)
             game_id = uuid4().hex
             self.games[game_id] = game
             while len(self.games) > 12:

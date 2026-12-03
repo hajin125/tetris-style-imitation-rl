@@ -36,10 +36,10 @@ def classify_clear(lines: int, spin: Optional[str], is_pc: bool) -> Optional[str
 
 
 class HeuristicOpponent:
-    """Fast rule-based opponents for Opponent Pool diversity (rush/aggro & clean downstack)."""
+    """Fast rule-based opponents for Opponent Pool diversity (aggro, downstack, clean spike)."""
 
     def __init__(self, style: str = "aggro"):
-        if style not in ("aggro", "downstack"):
+        if style not in ("aggro", "downstack", "spike"):
             raise ValueError(f"Unknown heuristic style: {style}")
         self.style = style
 
@@ -58,6 +58,31 @@ class HeuristicOpponent:
                     - 1.8 * c.holes
                     - 0.45 * c.board_height
                     - 0.12 * c.bumpiness
+                )
+                if score > best_score:
+                    best_score = score
+                    best_idx = i
+        elif self.style == "spike":
+            # Clean B2B charger + timed Surge / counter-spike when incoming is high
+            urgent = incoming_garbage >= 4.0
+            for i, c in enumerate(candidates):
+                raw_atk = c.attack_sent + c.surge_attack
+                spin_bonus = 3.2 if c.tspin_type == "full" else (1.0 if c.tspin_type == "mini" else 0.0)
+                tet_bonus = 2.2 if c.lines_cleared >= 4 else 0.0
+                b2b_bonus = 1.8 if c.next_b2b > 0 else 0.0
+                # Penalize wasteful single/double clears that break B2B unless urgent or releasing large surge
+                b2b_break_pen = -3.0 if (c.lines_cleared in (1, 2) and c.tspin_type is None and c.surge_attack == 0 and not urgent) else 0.0
+                atk_w = 3.6 if urgent else 2.2
+                score = (
+                    atk_w * raw_atk
+                    + spin_bonus
+                    + tet_bonus
+                    + b2b_bonus
+                    + b2b_break_pen
+                    + (1.2 if urgent else 0.4) * c.garbage_cleared
+                    - 3.5 * c.holes
+                    - 0.65 * c.board_height
+                    - 0.18 * c.bumpiness
                 )
                 if score > best_score:
                     best_score = score
@@ -96,6 +121,13 @@ class PlayerTelemetry:
     holes_sum: float = 0.0
     surge_releases: List[int] = field(default_factory=list)
     opener_seq: List[Tuple[int, int, int, int]] = field(default_factory=list)
+    # Compact per-step log for Season 2 X+ style metrics & GAIL discriminator:
+    # (b2b_before, next_b2b, raw_atk, surge_atk, own_h_before, opp_h_before,
+    #  inc_before, canceled, combo_blocked, tanked, cleared, spin_code,
+    #  gb_cleared, hold_used, phys_x, piece_id)
+    step_records: List[Tuple[int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int]] = field(
+        default_factory=list
+    )
 
     def to_dict(self) -> dict:
         return {
@@ -114,6 +146,7 @@ class PlayerTelemetry:
             "mean_holes": self.holes_sum / max(1, self.height_samples),
             "surge_releases": list(self.surge_releases),
             "opener_seq": list(self.opener_seq),
+            "step_records": list(self.step_records),
         }
 
 
@@ -169,11 +202,21 @@ class PlayerState:
             self.termination = "blocked_spawn"
         return cands
 
-    def encode_obs(self, opp_board: FastBoard, current_frame: float) -> dict:
+    def ready_amount(self, current_frame: float) -> int:
+        return sum(g["amt"] for g in self.pending if g["ready_frame"] <= current_frame + 1e-8)
+
+    def remaining_bag_7bit(self) -> np.ndarray:
+        from v4_features import compute_remaining_bag_mask
+        drawn = self.bag.bag_count * 7 - len(self.bag.queue)
+        rem = (7 - (drawn % 7)) % 7
+        rem_pieces = [int(p) for p in self.bag.queue[:rem]] if rem > 0 else []
+        return compute_remaining_bag_mask(rem_pieces)
+
+    def encode_obs(self, other: "PlayerState", current_frame: float, rules: GameRules = SEASON2_LEAGUE_RULES) -> dict:
         nxt = [int(p) for p in self.bag.peek_next(5)]
         return encode_fast_decision(
             board=self.board,
-            opp_board=opp_board,
+            opp_board=other.board,
             current_piece=self.current,
             hold_piece=self.held,
             next_queue=nxt,
@@ -183,6 +226,14 @@ class PlayerState:
             combo=self.combo,
             b2b=self.b2b,
             candidates=self.candidates,
+            include_v4=True,
+            piece_idx=self.telemetry.pieces,
+            rem_bag_7bit=self.remaining_bag_7bit(),
+            opp_b2b=other.b2b,
+            opp_pending=float(other.pending_amount()),
+            ready_incoming=float(self.ready_amount(current_frame)),
+            total_sent_so_far=self.total_sent,
+            rules=rules,
         )
 
     def _reroll_column(self) -> int:
@@ -253,6 +304,13 @@ class PlayerState:
         cand = self.candidates[action_idx]
         tel = self.telemetry
 
+        # Capture pre-action combat state for Season 2 X+ style telemetry & GAIL
+        b2b_before = self.b2b
+        own_h_before = self.board.max_height()
+        opp_h_before = opp.board.max_height()
+        inc_before = self.pending_amount()
+        ready_before = self.ready_amount(current_frame)
+
         # Record pre-placement board well for style histogram
         well = self.board.well_column()
         if well is not None:
@@ -281,7 +339,7 @@ class PlayerState:
         ctype = classify_clear(cleared, cand.tspin_type, cand.is_pc)
         if ctype is not None:
             tel.clear_counts[ctype] = tel.clear_counts.get(ctype, 0) + 1
-        if tel.pieces <= 14:
+        if tel.pieces <= 35:
             tel.opener_seq.append((cand.piece, cand.rot, cand.phys_x, int(cand.hold_used)))
 
         # Resolve Season 2 Surge (3-chunk split) + Normal Attack + PC
@@ -316,13 +374,23 @@ class PlayerState:
         self.history.append((cand.piece, cand.rot, cand.phys_x, cleared))
 
         # Garbage tanking (combo blocking: clears/attacks postpone incoming garbage)
-        blocked = rules.garbageblocking == "combo blocking" and (cleared > 0 or cand.attack_sent > 0)
+        blocked = rules.garbageblocking == "combo blocking" and (cleared > 0 or cand.attack_sent > 0 or surge > 0)
         tanked = 0
+        combo_blocked_amt = 0
         if not blocked:
             tanked, survived = self._tank_ready_garbage(current_frame, rules)
             tel.garbage_tanked += tanked
         else:
+            combo_blocked_amt = min(rules.garbagecap, max(0, ready_before - total_canceled))
             survived = True
+
+        spin_code = 2 if cand.tspin_type == "full" else (1 if cand.tspin_type == "mini" else 0)
+        raw_atk = cand.attack_sent + surge
+        tel.step_records.append((
+            b2b_before, self.b2b, raw_atk, surge, own_h_before, opp_h_before,
+            inc_before, total_canceled, combo_blocked_amt, tanked, cleared,
+            spin_code, cand.garbage_cleared, int(cand.hold_used), cand.phys_x, cand.piece,
+        ))
 
         # Lock-out check (all 4 blocks above row 20 without clutch clear)
         if survived and all_above_20 and not (cleared > 0 and rules.clutch):
@@ -362,6 +430,8 @@ class Tetrio1v1Env:
         margin_rate: float = 0.02,
         attack_shaping: float = 0.003,
         cancel_shaping: float = 0.003,
+        surge_shaping: float = 0.0,
+        burst_shaping: float = 0.0,
     ):
         self.base_rules = rules
         self.max_pieces = max_pieces
@@ -371,10 +441,13 @@ class Tetrio1v1Env:
         self.margin_rate = margin_rate
         self.attack_shaping = attack_shaping
         self.cancel_shaping = cancel_shaping
+        self.surge_shaping = surge_shaping
+        self.burst_shaping = burst_shaping
 
         self._heuristics = {
             "heuristic_aggro": HeuristicOpponent("aggro"),
             "heuristic_downstack": HeuristicOpponent("downstack"),
+            "heuristic_spike": HeuristicOpponent("spike"),
         }
         self.p0: Optional[PlayerState] = None
         self.p1: Optional[PlayerState] = None
@@ -456,6 +529,8 @@ class Tetrio1v1Env:
         t0 = self.p0.telemetry
         t1 = self.p1.telemetry
         dur_min = max(1e-6, max(self.p0.next_time, self.p1.next_time) / 60.0)
+        raw_atk0 = t0.attack_sent + t0.garbage_canceled
+        raw_atk1 = t1.attack_sent + t1.garbage_canceled
         return {
             "match_seed": self.match_seed,
             "opp_kind": self.opp_kind,
@@ -464,11 +539,13 @@ class Tetrio1v1Env:
             "duration_sec": max(self.p0.next_time, self.p1.next_time),
             "agent_pps": self.p0.pps,
             "opp_pps": self.p1.pps,
-            "agent_apm": t0.attack_sent / dur_min,
-            "opp_apm": t1.attack_sent / dur_min,
-            "agent_app": t0.attack_sent / max(1, t0.pieces),
-            "opp_app": t1.attack_sent / max(1, t1.pieces),
-            "agent_vs": (t0.attack_sent + t0.garbage_cleared) / dur_min * (100.0 / 60.0),
+            "agent_apm": raw_atk0 / dur_min,
+            "opp_apm": raw_atk1 / dur_min,
+            "agent_app": raw_atk0 / max(1, t0.pieces),
+            "opp_app": raw_atk1 / max(1, t1.pieces),
+            "agent_net_apm": t0.attack_sent / dur_min,
+            "agent_net_app": t0.attack_sent / max(1, t0.pieces),
+            "agent_vs": (raw_atk0 + t0.garbage_cleared) / dur_min * (100.0 / 60.0),
             "agent_termination": self.p0.termination,
             "opp_termination": self.p1.termination,
             "agent_telemetry": t0.to_dict(),
@@ -502,7 +579,7 @@ class Tetrio1v1Env:
                 continue
 
             self.current_turn = turn
-            obs = actor.encode_obs(other.board, t_sec * 60.0)
+            obs = actor.encode_obs(other, t_sec * 60.0, rules=rules)
             return obs, turn, {}
 
     def step_turn(self, action_idx: int) -> Tuple[Optional[dict], float, bool, int, dict]:
@@ -529,8 +606,22 @@ class Tetrio1v1Env:
         reward_delta = 0.0
         if turn == 0:
             reward_delta += self.attack_shaping * res["attack_sent"] + self.cancel_shaping * res["canceled"]
+            if self.surge_shaping != 0.0 or self.burst_shaping != 0.0:
+                recs = self.p0.telemetry.step_records
+                if recs:
+                    surge_now = recs[-1][3]
+                    if self.surge_shaping != 0.0 and surge_now > 0:
+                        reward_delta += self.surge_shaping * surge_now
+                    if self.burst_shaping != 0.0:
+                        win4 = sum(r[2] for r in recs[-4:])
+                        if win4 >= 8 and recs[-1][2] > 0:
+                            reward_delta += self.burst_shaping * min(win4 - 7, 10)
 
         next_obs, next_turn, info = self._advance_to_next_decision()
         if self.done:
             reward_delta += self._terminal_reward()
+            if self.p0.telemetry.step_records:
+                info["last_step_rec"] = self.p0.telemetry.step_records[-1]
+        elif turn == 0 and self.p0.telemetry.step_records:
+            info = {"last_step_rec": self.p0.telemetry.step_records[-1]}
         return next_obs, reward_delta, self.done, next_turn, info

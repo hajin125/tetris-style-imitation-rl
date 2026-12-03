@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import torch
 
-from dataset import collate_tetris_batch
+from v4_features import collate_v4_batch as collate_tetris_batch
 from .tetrio_1v1 import Tetrio1v1Env
 
 
@@ -88,6 +88,7 @@ class AsyncVec1v1Env:
         self._turn: List[int] = [0] * num_envs
         self._done: List[bool] = [True] * num_envs
         self._opp_kind: List[str] = ["base_bc"] * num_envs
+        self.last_step_records: Dict[int, tuple] = {}
         self._closed = False
 
     def close(self):
@@ -208,10 +209,15 @@ class AsyncVec1v1Env:
                 batch = collate_tetris_batch([self._obs[i] for i in g_indices])
                 batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
                 logits = model(**batch)["logits"]
-                if greedy_opp or opp_temperature <= 0:
+                t_opp = (
+                    opp_temperature.get(key, 0.70)
+                    if isinstance(opp_temperature, dict)
+                    else float(opp_temperature)
+                )
+                if greedy_opp or t_opp <= 0:
                     acts = logits.argmax(dim=-1).cpu().tolist()
                 else:
-                    probs = torch.softmax(logits / opp_temperature, dim=-1)
+                    probs = torch.softmax(logits / t_opp, dim=-1)
                     acts = torch.multinomial(probs, num_samples=1).squeeze(-1).cpu().tolist()
                 for g_idx, act in zip(g_indices, acts):
                     env_actions.append((g_idx, act))
@@ -249,9 +255,12 @@ class AsyncVec1v1Env:
             env_actions.append((g_idx, int(actions[g_idx])))
 
         if env_actions:
+            self.last_step_records = {}
             outputs = self._step_indices(env_actions)
             for g_idx, (obs, rew, done, turn, info) in outputs.items():
                 rewards[g_idx] += rew
+                if info and "last_step_rec" in info:
+                    self.last_step_records[g_idx] = info["last_step_rec"]
                 if done:
                     done_infos[g_idx] = info
 

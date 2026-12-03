@@ -55,7 +55,7 @@ class SpatialPolicy(nn.Module):
     def forward(self, board, opp_board, current_piece, hold_piece, next_queue, history,
                 history_lengths, incoming_garbage, state_features, cand_piece, cand_rot,
                 cand_x, cand_y, cand_hold_used, cand_features, cand_col_deltas, cand_mask,
-                target_idx=None, context_delta=None, field_delta=None, candidate_delta=None):
+                target_idx=None, context_delta=None, field_delta=None, candidate_delta=None, **_extra):
         b, k = cand_piece.shape
         history_mask = torch.arange(history.shape[1], device=board.device)[None] < history_lengths[:, None]
         hist_emb = self.piece_emb(history[:, :, 0]) * history_mask[:, :, None]

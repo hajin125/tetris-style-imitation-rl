@@ -29,6 +29,7 @@ from rl_algo.actor_critic import (
     exact_categorical_kl,
     masked_log_prob_entropy,
 )
+from rl_algo.danger_gate import compute_danger_score, interpolate_beta
 from rl_env.vec_env import AsyncVec1v1Env
 from split_protocol import read_split_reference, split_with_reference
 
@@ -51,11 +52,57 @@ def load_val_loader(data_dir: str, split_ref: str, cache_dir: str = "data/cache"
     return DataLoader(val_ds, batch_size=batch_size, shuffle=False, collate_fn=collate_tetris_batch, num_workers=0)
 
 
+def compute_kl_penalty(
+    logits: torch.Tensor,
+    ref_logits: torch.Tensor,
+    mask: torch.Tensor,
+    board: torch.Tensor,
+    incoming_garbage: torch.Tensor,
+    *,
+    gate_mode: str = "none",
+    beta: float = 0.08,
+    beta_safe: float = 0.50,
+    beta_danger: float = 0.01,
+    gate_kwargs: Optional[dict] = None,
+) -> Tuple[torch.Tensor, Dict[str, float]]:
+    """Compute scalar KL penalty loss (uniform or Danger-Gated) plus safe/danger diagnostics."""
+    kl_vec = exact_categorical_kl(logits, ref_logits, mask)
+    gkw = dict(gate_kwargs or {})
+    score_mode = "sigmoid" if gate_mode == "none" else gate_mode
+    danger_vec, _ = compute_danger_score(board, incoming_garbage, mode=score_mode, **gkw)
+
+    if gate_mode == "none":
+        beta_vec = torch.full_like(kl_vec, float(beta))
+    else:
+        beta_vec = interpolate_beta(danger_vec, float(beta_safe), float(beta_danger))
+
+    kl_loss = (beta_vec * kl_vec).mean()
+
+    with torch.no_grad():
+        safe_mask = danger_vec < 0.3
+        danger_mask = danger_vec >= 0.5
+        kl_safe = float(kl_vec[safe_mask].mean().item()) if safe_mask.any() else float("nan")
+        kl_danger = float(kl_vec[danger_mask].mean().item()) if danger_mask.any() else float("nan")
+        diag = {
+            "kl_mean": float(kl_vec.mean().item()),
+            "kl_safe": kl_safe,
+            "kl_danger": kl_danger,
+            "danger_mean": float(danger_vec.mean().item()),
+            "danger_frac": float(danger_mask.float().mean().item()),
+            "beta_eff": float(beta_vec.mean().item()),
+        }
+    return kl_loss, diag
+
+
 @torch.inference_mode()
-def evaluate_offline_5han(model, ref_model, val_loader, device) -> dict:
+def evaluate_offline_5han(model, ref_model, val_loader, device, gate_kwargs: Optional[dict] = None) -> dict:
     model.eval()
+    gkw = dict(gate_kwargs or {})
     total = top1 = top3 = 0
     nll_sum = kl_sum = 0.0
+    safe_n = danger_n = 0
+    safe_kl_sum = danger_kl_sum = 0.0
+    safe_top1 = danger_top1 = 0
     for batch in val_loader:
         batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
         target = batch.pop("target_idx")
@@ -65,16 +112,34 @@ def evaluate_offline_5han(model, ref_model, val_loader, device) -> dict:
         mask = batch["cand_mask"]
         log_probs = F.log_softmax(logits.masked_fill(~mask, -1e9), dim=-1)
         nll_sum += F.nll_loss(log_probs, target, reduction="sum").item()
-        kl_sum += exact_categorical_kl(logits, ref_out["logits"], mask).sum().item()
-        top1 += (logits.argmax(dim=-1) == target).sum().item()
+        kl_vec = exact_categorical_kl(logits, ref_out["logits"], mask)
+        kl_sum += kl_vec.sum().item()
+        correct1 = logits.argmax(dim=-1) == target
+        top1 += correct1.sum().item()
         k3 = min(3, logits.shape[-1])
         top3 += (logits.topk(k3, dim=-1).indices == target[:, None]).any(dim=-1).sum().item()
         total += target.numel()
+
+        danger_vec, _ = compute_danger_score(batch["board"], batch["incoming_garbage"], mode="sigmoid", **gkw)
+        sm = danger_vec < 0.3
+        dm = danger_vec >= 0.5
+        if sm.any():
+            safe_n += int(sm.sum().item())
+            safe_kl_sum += float(kl_vec[sm].sum().item())
+            safe_top1 += int(correct1[sm].sum().item())
+        if dm.any():
+            danger_n += int(dm.sum().item())
+            danger_kl_sum += float(kl_vec[dm].sum().item())
+            danger_top1 += int(correct1[dm].sum().item())
     return {
         "val_top1": top1 / max(1, total),
         "val_top3": top3 / max(1, total),
         "val_nll": nll_sum / max(1, total),
         "val_kl_bc": kl_sum / max(1, total),
+        "val_kl_safe": safe_kl_sum / max(1, safe_n),
+        "val_kl_danger": danger_kl_sum / max(1, danger_n),
+        "val_top1_safe": safe_top1 / max(1, safe_n),
+        "val_top1_danger": danger_top1 / max(1, danger_n),
     }
 
 
@@ -413,7 +478,17 @@ def collect_grpo_rollout(
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--algo", choices=["ppo", "grpo"], required=True)
-    p.add_argument("--beta", type=float, default=0.08, help="KL regularization coefficient to Stage 2 pi_BC")
+    p.add_argument("--beta", type=float, default=0.08, help="Uniform KL coefficient when --gate-mode none")
+    p.add_argument("--gate-mode", choices=["none", "sigmoid", "hard"], default="none",
+                   help="Danger-Gated state-dependent KL mode ('none' uses uniform --beta)")
+    p.add_argument("--beta-safe", type=float, default=0.50, help="KL weight in safe states (d(s) -> 0)")
+    p.add_argument("--beta-danger", type=float, default=0.01, help="KL weight in crisis states (d(s) -> 1)")
+    p.add_argument("--gate-h0", type=float, default=14.0, help="Danger gate max-height threshold")
+    p.add_argument("--gate-g0", type=float, default=4.0, help="Danger gate pending-garbage threshold")
+    p.add_argument("--gate-k0", type=float, default=10.0, help="Danger gate hole-count threshold")
+    p.add_argument("--gate-tau-h", type=float, default=1.5, help="Danger gate height sigmoid temperature")
+    p.add_argument("--gate-tau-g", type=float, default=1.0, help="Danger gate garbage sigmoid temperature")
+    p.add_argument("--gate-tau-k", type=float, default=1.5, help="Danger gate holes sigmoid temperature")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--name", default=None)
     p.add_argument("--output-root", default="runs/rl")
@@ -450,9 +525,22 @@ def main():
     args = p.parse_args()
 
     if args.ent_coef is None:
-        args.ent_coef = 0.002 if args.beta == 0.0 else 0.0
+        args.ent_coef = 0.002 if (args.gate_mode == "none" and args.beta == 0.0) else 0.0
 
-    run_name = args.name or f"{args.algo}_beta{args.beta:g}_seed{args.seed}"
+    gate_kwargs = {
+        "h0": args.gate_h0,
+        "g0": args.gate_g0,
+        "k0": args.gate_k0,
+        "tau_h": args.gate_tau_h,
+        "tau_g": args.gate_tau_g,
+        "tau_k": args.gate_tau_k,
+    }
+    if args.name:
+        run_name = args.name
+    elif args.gate_mode == "none":
+        run_name = f"{args.algo}_beta{args.beta:g}_seed{args.seed}"
+    else:
+        run_name = f"dg_{args.algo}_{args.gate_mode}_s{args.beta_safe:g}_d{args.beta_danger:g}_seed{args.seed}"
     out_dir = Path(args.output_root) / run_name
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -460,8 +548,13 @@ def main():
     rng = random.Random(args.seed)
     device = torch.device(args.device)
 
+    gate_desc = (
+        f"beta={args.beta}"
+        if args.gate_mode == "none"
+        else f"gate={args.gate_mode}(safe={args.beta_safe},danger={args.beta_danger},h0={args.gate_h0},g0={args.gate_g0},k0={args.gate_k0})"
+    )
     print(
-        f"[RL] Starting {run_name} | algo={args.algo} beta={args.beta} seed={args.seed} "
+        f"[RL] Starting {run_name} | algo={args.algo} {gate_desc} seed={args.seed} "
         f"total_steps={args.total_steps} actor_lr={args.actor_lr} device={device}",
         flush=True,
     )
@@ -532,7 +625,7 @@ def main():
 
     # Initial Update-0 evaluation (exact Stage 2 BC baseline)
     t_start = time.perf_counter()
-    init_off = evaluate_offline_5han(model, ref_model, val_loader, device)
+    init_off = evaluate_offline_5han(model, ref_model, val_loader, device, gate_kwargs=gate_kwargs)
     init_on = evaluate_online_1v1(model, eval_opp_models, vec, device, eval_specs, agent_temp=1.0, opp_temp=args.opp_temp)
     print(
         f"[Update 000 | steps=0] eval_WR={init_on['eval_win_rate']*100:.1f}% "
@@ -625,6 +718,7 @@ def main():
             model.train()
 
             pg_losses, vf_losses, kl_bcs, entropies, step_kls, clip_fracs = [], [], [], [], [], []
+            kl_safes, kl_dangers, danger_fracs, beta_effs = [], [], [], []
             epochs_done = 0
 
             for ep in range(args.ppo_epochs):
@@ -652,7 +746,15 @@ def main():
                     log_ratio = new_lp - mb_old_lp
                     ratio = torch.exp(log_ratio.clamp(-10.0, 10.0))
 
-                    kl_bc = exact_categorical_kl(logits, mb_ref_logits, mask).mean()
+                    kl_penalty, kl_diag = compute_kl_penalty(
+                        logits, mb_ref_logits, mask,
+                        batch_gpu["board"], batch_gpu["incoming_garbage"],
+                        gate_mode=args.gate_mode,
+                        beta=args.beta,
+                        beta_safe=args.beta_safe,
+                        beta_danger=args.beta_danger,
+                        gate_kwargs=gate_kwargs,
+                    )
                     with torch.no_grad():
                         approx_kl = ((ratio - 1.0) - log_ratio).mean().item()
                         clip_f = ((ratio - 1.0).abs() > args.clip_eps).float().mean().item()
@@ -669,10 +771,10 @@ def main():
                         pg_val = float(pg_loss.item())
                         if args.algo == "ppo":
                             vf_loss = 0.5 * F.mse_loss(out["value"], mb_ret)
-                            loss = pg_loss + args.vf_coef * vf_loss + args.beta * kl_bc - args.ent_coef * ent.mean()
+                            loss = pg_loss + args.vf_coef * vf_loss + kl_penalty - args.ent_coef * ent.mean()
                         else:
                             vf_loss = torch.zeros((), device=device)
-                            loss = pg_loss + args.beta * kl_bc - args.ent_coef * ent.mean()
+                            loss = pg_loss + kl_penalty - args.ent_coef * ent.mean()
 
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
@@ -681,7 +783,13 @@ def main():
 
                     pg_losses.append(pg_val)
                     vf_losses.append(float(vf_loss.item()))
-                    kl_bcs.append(float(kl_bc.item()))
+                    kl_bcs.append(kl_diag["kl_mean"])
+                    if not math.isnan(kl_diag["kl_safe"]):
+                        kl_safes.append(kl_diag["kl_safe"])
+                    if not math.isnan(kl_diag["kl_danger"]):
+                        kl_dangers.append(kl_diag["kl_danger"])
+                    danger_fracs.append(kl_diag["danger_frac"])
+                    beta_effs.append(kl_diag["beta_eff"])
                     entropies.append(float(ent.mean().item()))
                     step_kls.append(approx_kl)
                     clip_fracs.append(clip_f)
@@ -723,6 +831,10 @@ def main():
                 "pg_loss": float(np.mean(pg_losses)) if pg_losses else 0.0,
                 "vf_loss": float(np.mean(vf_losses)) if vf_losses else 0.0,
                 "train_kl_bc": float(np.mean(kl_bcs)) if kl_bcs else 0.0,
+                "train_kl_safe": float(np.mean(kl_safes)) if kl_safes else 0.0,
+                "train_kl_danger": float(np.mean(kl_dangers)) if kl_dangers else 0.0,
+                "train_danger_frac": float(np.mean(danger_fracs)) if danger_fracs else 0.0,
+                "train_beta_eff": float(np.mean(beta_effs)) if beta_effs else 0.0,
                 "entropy": float(np.mean(entropies)) if entropies else 0.0,
                 "step_kl": float(np.mean(step_kls)) if step_kls else 0.0,
                 "clip_frac": float(np.mean(clip_fracs)) if clip_fracs else 0.0,
@@ -733,9 +845,20 @@ def main():
                 "elapsed_sec": round(time.perf_counter() - t_start, 2),
             }
 
+            export_cfg = {
+                "name": run_name,
+                "algo": args.algo,
+                "beta": args.beta,
+                "gate_mode": args.gate_mode,
+                "beta_safe": args.beta_safe,
+                "beta_danger": args.beta_danger,
+                **gate_kwargs,
+                "seed": args.seed,
+            }
+
             do_eval = (update % args.eval_interval == 0) or (total_steps >= args.total_steps)
             if do_eval:
-                off_m = evaluate_offline_5han(model, ref_model, val_loader, device)
+                off_m = evaluate_offline_5han(model, ref_model, val_loader, device, gate_kwargs=gate_kwargs)
                 on_m = evaluate_online_1v1(
                     model, eval_opp_models, vec, device, eval_specs,
                     agent_temp=1.0, opp_temp=args.opp_temp,
@@ -751,23 +874,28 @@ def main():
                     seed_counter += args.num_envs
                     obs_list = vec.reset_all(specs, opp_models, device, opp_temperature=args.opp_temp)
 
-                # Save best checkpoint by RL objective proxy (win_rate - 0.1 * beta * kl_bc)
-                score = on_m["eval_win_rate"] - 0.1 * args.beta * off_m["val_kl_bc"]
+                # Save best checkpoint by RL objective proxy
+                if args.gate_mode == "none":
+                    score = on_m["eval_win_rate"] - 0.1 * args.beta * off_m["val_kl_bc"]
+                else:
+                    score = (
+                        on_m["eval_win_rate"]
+                        - 0.1 * args.beta_safe * off_m["val_kl_safe"]
+                        - 0.1 * args.beta_danger * off_m["val_kl_danger"]
+                    )
                 if score > best_score:
                     best_score = score
                     best_meta = dict(log_row)
-                    ckpt = model.export_policy_checkpoint(
-                        config={"name": run_name, "algo": args.algo, "beta": args.beta, "seed": args.seed},
-                        meta=best_meta,
-                    )
+                    ckpt = model.export_policy_checkpoint(config=export_cfg, meta=best_meta)
                     torch.save(ckpt, out_dir / "best.pt")
 
                 print(
                     f"[Update {update:03d} | steps={total_steps:6d}] "
-                    f"({t_roll:.1f}s+{t_upd:.1f}s) trWR={train_wr*100:.1f}% kl={log_row['train_kl_bc']:.4f} ev={ev:.2f} | "
+                    f"({t_roll:.1f}s+{t_upd:.1f}s) trWR={train_wr*100:.1f}% kl={log_row['train_kl_bc']:.4f} "
+                    f"(safe={log_row['train_kl_safe']:.4f}/dng={log_row['train_kl_danger']:.4f}) ev={ev:.2f} | "
                     f"EVAL WR={on_m['eval_win_rate']*100:.1f}% (vsBC={on_m['eval_wr_stage2_bc']*100:.1f}% base={on_m['eval_wr_base_bc']*100:.1f}%) "
                     f"APM={on_m['eval_apm']:.1f} APP={on_m['eval_app']:.3f} | "
-                    f"5han_top1={off_m['val_top1']:.4f} KL_bc={off_m['val_kl_bc']:.4f}",
+                    f"5han_top1={off_m['val_top1']:.4f} KL_s/d={off_m['val_kl_safe']:.4f}/{off_m['val_kl_danger']:.4f}",
                     flush=True,
                 )
             else:
@@ -775,6 +903,7 @@ def main():
                     f"[Update {update:03d} | steps={total_steps:6d}] "
                     f"({t_roll:.1f}s+{t_upd:.1f}s) matches={len(comp):2d} trWR={train_wr*100:.1f}% "
                     f"APM={train_apm:.1f} APP={train_app:.3f} kl_bc={log_row['train_kl_bc']:.4f} "
+                    f"(s={log_row['train_kl_safe']:.3f}/d={log_row['train_kl_danger']:.3f}, d%={log_row['train_danger_frac']*100:.0f}%) "
                     f"ent={log_row['entropy']:.3f} clip={log_row['clip_frac']:.3f} ev={ev:.2f}",
                     flush=True,
                 )
@@ -785,10 +914,17 @@ def main():
 
         # Always save final checkpoint at target steps
         final_meta = dict(history[-1])
-        final_ckpt = model.export_policy_checkpoint(
-            config={"name": run_name, "algo": args.algo, "beta": args.beta, "seed": args.seed},
-            meta=final_meta,
-        )
+        final_export_cfg = {
+            "name": run_name,
+            "algo": args.algo,
+            "beta": args.beta,
+            "gate_mode": args.gate_mode,
+            "beta_safe": args.beta_safe,
+            "beta_danger": args.beta_danger,
+            **gate_kwargs,
+            "seed": args.seed,
+        }
+        final_ckpt = model.export_policy_checkpoint(config=final_export_cfg, meta=final_meta)
         torch.save(final_ckpt, out_dir / "last.pt")
         if not (out_dir / "best.pt").exists():
             torch.save(final_ckpt, out_dir / "best.pt")

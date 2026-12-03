@@ -70,3 +70,39 @@ def test_exact_kl_and_log_prob_mask_invariance():
     acts = torch.tensor([0, 1])
     lp, ent = masked_log_prob_entropy(logits_p, mask, acts)
     assert torch.isfinite(lp).all() and (ent > 0).all()
+
+
+def test_danger_gated_kl_penalty_weighting_and_gradients():
+    from rl_algo.train_rl import compute_kl_penalty
+
+    logits = torch.tensor([[2.0, 0.5, -0.5], [2.0, 0.5, -0.5]], requires_grad=True)
+    ref_logits = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    mask = torch.ones((2, 3), dtype=torch.bool)
+
+    # Row 0: safe clean low stack; Row 1: high-stack + heavy garbage crisis
+    board = torch.zeros((2, 1, 40, 10), dtype=torch.float32)
+    board[0, 0, :4, :9] = 1.0
+    board[1, 0, :18, :8] = 1.0
+    incoming = torch.tensor([[0.0, 0.0], [8.0 / 40.0, 0.5]], dtype=torch.float32)
+
+    loss_dg, diag = compute_kl_penalty(
+        logits, ref_logits, mask, board, incoming,
+        gate_mode="sigmoid", beta_safe=0.50, beta_danger=0.01,
+    )
+    loss_dg.backward()
+    grad_safe = logits.grad[0].abs().sum().item()
+    grad_danger = logits.grad[1].abs().sum().item()
+
+    # Identical KL on both rows -> safe row MUST receive >>10x stronger KL gradient than crisis row
+    assert grad_safe > 15.0 * grad_danger, f"Expected safe grad >> danger grad, got {grad_safe} vs {grad_danger}"
+    assert diag["danger_frac"] == 0.5
+    assert diag["beta_eff"] > 0.20 and diag["beta_eff"] < 0.30
+
+    # Uniform mode must give identical gradients to both rows
+    logits_u = logits.detach().clone().requires_grad_(True)
+    loss_u, _ = compute_kl_penalty(
+        logits_u, ref_logits, mask, board, incoming,
+        gate_mode="none", beta=0.08,
+    )
+    loss_u.backward()
+    torch.testing.assert_close(logits_u.grad[0], logits_u.grad[1], atol=1e-6, rtol=1e-6)

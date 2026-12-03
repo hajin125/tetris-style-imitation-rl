@@ -17,15 +17,15 @@ def load_model(path, device='cpu'):
 
 
 def model_from_checkpoint(checkpoint, device='cpu'):
-    if not isinstance(checkpoint, dict) or checkpoint.get('feature_schema') != FEATURE_SCHEMA:
-        raise ValueError('Checkpoint must use the current feature schema; old raw weights require retraining')
+    if not isinstance(checkpoint, dict) or checkpoint.get('feature_schema') not in (FEATURE_SCHEMA, 4):
+        raise ValueError('Checkpoint must use a supported feature schema (3 or 4); old raw weights require retraining')
     kind = checkpoint.get('model_type')
     model = model_class(kind)(**validated_model_args(kind, checkpoint.get('model_args', {}))).to(device)
     expected_variant = getattr(model, 'feature_variant', None)
     if checkpoint.get('config', {}).get('feature_variant') != expected_variant:
         raise ValueError('Checkpoint observed feature variant differs from its architecture')
     model.load_state_dict(checkpoint['model_state'])
-    model.checkpoint_meta = {key: checkpoint.get(key) for key in ('epoch', 'best_top1', 'model_type')}
+    model.checkpoint_meta = {key: checkpoint.get(key) for key in ('epoch', 'best_top1', 'model_type', 'feature_schema')}
     model.eval()
     return model
 
@@ -71,7 +71,35 @@ def rank_actions(model, sample, top_k=3, opponent_context=None, completed_pieces
     if top_k <= 0:
         raise ValueError('top_k must be positive')
     device = next(model.parameters()).device
-    if getattr(model, 'feature_variant', None):
+    if getattr(model, 'feature_schema', 3) == 4:
+        import numpy as np
+        from dataset import encode_sample
+        from rl_env.fast_board import FastBoard
+        from v4_features import collate_v4_batch, compute_cand_v4_features, compute_remaining_bag_mask, compute_v4_context
+        base_enc = encode_sample(sample)
+        own_g = np.asarray(sample.board.grid, dtype=np.uint8)
+        opp_g = np.asarray(sample.opp_board.grid, dtype=np.uint8)
+        fb = FastBoard.from_grid(sample.board.grid)
+        ofb = FastBoard.from_grid(sample.opp_board.grid)
+        piece_idx = int(completed_pieces or 0)
+        base_enc['board_garbage'] = (own_g == 8)[None]
+        base_enc['opp_board_garbage'] = (opp_g == 8)[None]
+        base_enc['v4_context'] = compute_v4_context(
+            piece_count=piece_idx, rem_bag_7bit=compute_remaining_bag_mask([]),
+            b2b=int(sample.b2b), incoming_garbage=float(sample.incoming_garbage),
+            garbage_timer_frames=float(sample.garbage_timer),
+            opp_max_h=float(ofb.max_height()), opp_garbage_h=float(ofb.garbage_row_count()),
+            opp_b2b=0, opp_pending=0.0, rules=sample.rules,
+        )
+        base_enc['cand_v4_features'] = compute_cand_v4_features(
+            candidates=sample.candidates, current_b2b=int(sample.b2b),
+            before_max_h=float(fb.max_height()), before_holes=float(fb.holes_count()),
+            incoming_garbage=float(sample.incoming_garbage),
+            ready_incoming=(float(sample.incoming_garbage) if sample.garbage_timer <= 1.0 else 0.0),
+            piece_idx=piece_idx, total_sent_so_far=0, rules=sample.rules,
+        )
+        raw = collate_v4_batch([base_enc])
+    elif getattr(model, 'feature_variant', None):
         from dataset import encode_sample
         from feature_dispatch import encode_policy_observations
         encoded = {**encode_sample(sample), **encode_policy_observations(model, sample, opponent_context, completed_pieces, board_history)}

@@ -165,8 +165,14 @@ def eval_online_suite(
         "mean_pieces": float(np.mean([c["agent_telemetry"]["pieces"] for c in completed])),
         "mean_apm": float(np.mean(raw_apms)),
         "mean_app": float(np.mean(raw_apps)),
-        "mean_net_apm": float(np.mean([c["agent_apm"] for c in completed])),
-        "mean_net_app": float(np.mean([c["agent_app"] for c in completed])),
+        "mean_net_apm": float(np.mean([
+            c.get("agent_net_apm", c["agent_telemetry"]["attack_sent"] / max(1e-6, c["duration_sec"] / 60.0))
+            for c in completed
+        ])),
+        "mean_net_app": float(np.mean([
+            c.get("agent_net_app", c["agent_telemetry"]["attack_sent"] / max(1, c["agent_telemetry"]["pieces"]))
+            for c in completed
+        ])),
         "mean_vs": float(np.mean([c["agent_vs"] for c in completed])),
         "mean_holes": float(np.mean([c["agent_telemetry"]["mean_holes"] for c in completed])),
         "mean_height": float(np.mean([c["agent_telemetry"]["mean_height"] for c in completed])),

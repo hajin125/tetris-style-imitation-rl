@@ -139,42 +139,63 @@ class FastCandidate:
 
 
 class FastBoard:
-    """10x40 bitboard with 10-bit integer rows and per-row garbage flags."""
+    """10x40 bitboard with 10-bit integer rows, per-row garbage flags, and 10-bit garbage cell masks."""
 
-    __slots__ = ("rows", "gb_rows")
+    __slots__ = ("rows", "gb_rows", "gb_cells")
 
-    def __init__(self, rows: Optional[List[int]] = None, gb_rows: Optional[List[int]] = None):
+    def __init__(
+        self,
+        rows: Optional[List[int]] = None,
+        gb_rows: Optional[List[int]] = None,
+        gb_cells: Optional[List[int]] = None,
+    ):
         if rows is None:
             self.rows = [0] * BOARD_H
             self.gb_rows = [0] * BOARD_H
+            self.gb_cells = [0] * BOARD_H
         else:
             self.rows = list(rows)
             self.gb_rows = list(gb_rows) if gb_rows is not None else [0] * BOARD_H
+            if gb_cells is not None:
+                self.gb_cells = list(gb_cells)
+            else:
+                self.gb_cells = [r if g else 0 for r, g in zip(self.rows, self.gb_rows)]
 
     @classmethod
     def from_grid(cls, grid: List[List[int]]) -> "FastBoard":
         rows = [0] * BOARD_H
         gb_rows = [0] * BOARD_H
+        gb_cells = [0] * BOARD_H
         for y in range(BOARD_H):
             row = grid[y]
             mask = 0
             gb = 0
+            gbc = 0
             for x in range(BOARD_W):
                 c = row[x]
                 if c:
                     mask |= 1 << x
                     if c == 8:
                         gb = 1
+                        gbc |= 1 << x
             rows[y] = mask
             gb_rows[y] = gb
-        return cls(rows, gb_rows)
+            gb_cells[y] = gbc
+        return cls(rows, gb_rows, gb_cells)
 
     def clone(self) -> "FastBoard":
-        return FastBoard(self.rows[:], self.gb_rows[:])
+        return FastBoard(self.rows[:], self.gb_rows[:], self.gb_cells[:])
 
     def to_occupancy_array(self) -> np.ndarray:
         """Return (1, 40, 10) uint8 occupancy array matching dataset.encode_sample."""
         return _ROW_TO_ARR[self.rows][None]
+
+    def to_garbage_array(self) -> np.ndarray:
+        """Return (1, 40, 10) uint8 mask of exact garbage cells (cell == 8)."""
+        return _ROW_TO_ARR[self.gb_cells][None]
+
+    def garbage_row_count(self) -> int:
+        return sum(self.gb_rows)
 
     def to_grid(self) -> List[List[int]]:
         """Convert to 40x10 integer list grid for web viewer or TetrisBoard interop."""
@@ -248,6 +269,7 @@ class FastBoard:
         gb_mask = FULL_ROW ^ (1 << hole_x)
         self.rows = [gb_mask] * amt + rows[: BOARD_H - amt]
         self.gb_rows = [1] * amt + self.gb_rows[: BOARD_H - amt]
+        self.gb_cells = [gb_mask] * amt + self.gb_cells[: BOARD_H - amt]
         return True
 
     def lock_candidate(self, cand: FastCandidate) -> Tuple[int, bool]:
@@ -259,6 +281,7 @@ class FastBoard:
         masks = _ROW_MASKS[p][r][x - _MIN_X[p][r]]
         rows = self.rows
         gb_rows = self.gb_rows
+        gb_cells = self.gb_cells
         full_any = False
         for dy, m in masks:
             ry = y + dy
@@ -271,17 +294,21 @@ class FastBoard:
         if full_any:
             new_rows = []
             new_gb = []
+            new_gbc = []
             for ry in range(BOARD_H):
                 if rows[ry] == FULL_ROW:
                     cleared += 1
                 else:
                     new_rows.append(rows[ry])
                     new_gb.append(gb_rows[ry])
+                    new_gbc.append(gb_cells[ry])
             if cleared:
                 new_rows.extend([0] * cleared)
                 new_gb.extend([0] * cleared)
+                new_gbc.extend([0] * cleared)
             self.rows = new_rows
             self.gb_rows = new_gb
+            self.gb_cells = new_gbc
 
         # Lock-out: all 4 blocks at y >= 20
         all_above_20 = (y - _MIN_Y[p][r]) >= 20
@@ -680,8 +707,17 @@ def encode_fast_decision(
     combo: int,
     b2b: int,
     candidates: List[FastCandidate],
+    *,
+    include_v4: bool = False,
+    piece_idx: int = 0,
+    rem_bag_7bit: Optional[np.ndarray] = None,
+    opp_b2b: int = 0,
+    opp_pending: float = 0.0,
+    ready_incoming: float = 0.0,
+    total_sent_so_far: int = 0,
+    rules: GameRules = SEASON2_LEAGUE_RULES,
 ) -> dict:
-    """Encode a fast 1v1 decision directly to schema-v3 NumPy arrays (no target_idx)."""
+    """Encode a fast 1v1 decision directly to schema-v3 (or schema-v4 when include_v4=True) NumPy arrays."""
     k = len(candidates)
     hist_arr = np.zeros((4, 4), dtype=np.int64)
     hist_arr[:, 0] = 7
@@ -715,7 +751,7 @@ def encode_fast_decision(
 
     cand_deltas *= 0.025  # / 40.0
 
-    return {
+    out = {
         "board": board.to_occupancy_array(),
         "opp_board": opp_board.to_occupancy_array(),
         "current_piece": np.int64(current_piece),
@@ -734,3 +770,32 @@ def encode_fast_decision(
         "cand_col_deltas": cand_deltas,
         "target_idx": np.int64(-1),
     }
+    if include_v4:
+        from v4_features import compute_cand_v4_features, compute_remaining_bag_mask, compute_v4_context
+        rem_mask = rem_bag_7bit if rem_bag_7bit is not None else compute_remaining_bag_mask([])
+        out["board_garbage"] = board.to_garbage_array()
+        out["opp_board_garbage"] = opp_board.to_garbage_array()
+        out["v4_context"] = compute_v4_context(
+            piece_count=piece_idx,
+            rem_bag_7bit=rem_mask,
+            b2b=b2b,
+            incoming_garbage=incoming_garbage,
+            garbage_timer_frames=garbage_timer_frames,
+            opp_max_h=float(opp_board.max_height()),
+            opp_garbage_h=float(opp_board.garbage_row_count()),
+            opp_b2b=opp_b2b,
+            opp_pending=opp_pending,
+            rules=rules,
+        )
+        out["cand_v4_features"] = compute_cand_v4_features(
+            candidates=candidates,
+            current_b2b=b2b,
+            before_max_h=float(board.max_height()),
+            before_holes=float(board.holes_count()),
+            incoming_garbage=incoming_garbage,
+            ready_incoming=ready_incoming,
+            piece_idx=piece_idx,
+            total_sent_so_far=total_sent_so_far,
+            rules=rules,
+        )
+    return out
