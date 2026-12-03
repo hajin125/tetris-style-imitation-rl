@@ -221,8 +221,12 @@ def _is_target_player(player: dict, username: str, uid: Optional[str]) -> bool:
     return False
 
 
-def parse_match_to_v4_arrays(ttrm_path: str, username: str = "5han") -> Tuple[dict, int]:
-    """Parse one .ttrm file into complete schema-v3 + schema-v4 + round-outcome arrays."""
+def parse_match_to_v4_arrays(ttrm_path: str, username: str = "5han", role: str = "target") -> Tuple[dict, int]:
+    """Parse one .ttrm file into complete schema-v3 + schema-v4 + round-outcome arrays.
+
+    role='target' extracts `username` (e.g. 5han); role='opponent' extracts their X+ opponent
+    (for strictly train-match-only universal Season 2 X+ pretraining).
+    """
     from rl_env.fast_board import FastBoard, fast_generate_decision_candidates
     path = Path(ttrm_path)
     match_data = json.loads(path.read_bytes())
@@ -241,6 +245,8 @@ def parse_match_to_v4_arrays(ttrm_path: str, username: str = "5han") -> Tuple[di
         opp_p = next((p for p in players if p is not target_p), None)
         if not opp_p:
             continue
+        if role == "opponent":
+            target_p, opp_p = opp_p, target_p
 
         try:
             target_sim, tr = _simulate(target_p["replay"])
@@ -487,13 +493,17 @@ def parse_match_to_v4_arrays(ttrm_path: str, username: str = "5han") -> Tuple[di
     return arrays, len(encoded_rows)
 
 
-def _worker_build_shard(task: Tuple[str, str, str]) -> Tuple[str, int, bool]:
-    ttrm_str, out_str, username = task
+def _worker_build_shard(task) -> Tuple[str, int, bool]:
+    if len(task) == 4:
+        ttrm_str, out_str, username, role = task
+    else:
+        ttrm_str, out_str, username = task
+        role = "target"
     out_path = Path(out_str)
     if out_path.exists():
         with np.load(out_path, allow_pickle=False) as d:
             return Path(ttrm_str).name, int(len(d["offsets"]) - 1), True
-    arrays, n = parse_match_to_v4_arrays(ttrm_str, username=username)
+    arrays, n = parse_match_to_v4_arrays(ttrm_str, username=username, role=role)
     tmp = out_path.with_suffix(".tmp")
     with tmp.open("wb") as f:
         np.savez_compressed(f, **arrays)
@@ -506,23 +516,28 @@ def build_v4_cache_parallel(
     cache_dir: str = "data/cache_v4",
     username: str = "5han",
     workers: int = 8,
+    role: str = "target",
+    exclude_match_ids: Optional[set] = None,
 ) -> List[Path]:
     """Build schema-v4 .npz shards in parallel across CPU workers (idempotent)."""
     cache = Path(cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
     fp = _v4_source_fingerprint()
+    tag = username if role == "target" else f"{username}_opp"
     paths = sorted(Path(data_dir).glob("*.ttrm"))
+    if exclude_match_ids:
+        paths = [p for p in paths if p.stem.replace("league_", "") not in exclude_match_ids]
     tasks = []
     out_paths = []
     for p in paths:
         chash = hashlib.sha256(p.read_bytes()).hexdigest()[:12]
-        out_p = cache / f"{p.stem}-{username}-v4-{chash}-{fp}.npz"
+        out_p = cache / f"{p.stem}-{tag}-v4-{chash}-{fp}.npz"
         out_paths.append(out_p)
         if not out_p.exists():
-            tasks.append((str(p), str(out_p), username))
+            tasks.append((str(p), str(out_p), username, role))
 
     if tasks:
-        print(f"[v4 Cache] Parsing {len(tasks)}/{len(paths)} matches into {cache_dir} ({workers} workers)...", flush=True)
+        print(f"[v4 Cache ({role})] Parsing {len(tasks)}/{len(paths)} matches into {cache_dir} ({workers} workers)...", flush=True)
         total_new = 0
         with ProcessPoolExecutor(max_workers=workers) as ex:
             for idx, (fname, n, _) in enumerate(ex.map(_worker_build_shard, tasks), start=1):
@@ -542,23 +557,25 @@ class CachedReplayDatasetV4(Dataset):
         username: str = "5han",
         workers: int = 8,
         include_meta: bool = False,
+        role: str = "target",
     ):
         self.include_meta = include_meta
         cache = Path(cache_dir)
         cache.mkdir(parents=True, exist_ok=True)
         fp = _v4_source_fingerprint()
+        tag = username if role == "target" else f"{username}_opp"
 
         # Build any missing shards in parallel first (reuse any existing v4 shard matching content hash)
         missing = []
         shard_paths = []
         for file in paths:
             chash = hashlib.sha256(Path(file).read_bytes()).hexdigest()[:12]
-            existing = sorted(cache.glob(f"{Path(file).stem}-{username}-v4-{chash}-*.npz"))
+            existing = sorted(cache.glob(f"{Path(file).stem}-{tag}-v4-{chash}-*.npz"))
             if existing:
                 sp = existing[0]
             else:
-                sp = cache / f"{Path(file).stem}-{username}-v4-{chash}-{fp}.npz"
-                missing.append((str(file), str(sp), username))
+                sp = cache / f"{Path(file).stem}-{tag}-v4-{chash}-{fp}.npz"
+                missing.append((str(file), str(sp), username, role))
             shard_paths.append(sp)
         if missing:
             print(f"[v4 Dataset] Building {len(missing)} missing v4 shards ({workers} workers)...", flush=True)

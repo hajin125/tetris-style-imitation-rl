@@ -4,6 +4,7 @@ from importlib import import_module
 import torch.nn as nn
 from .spatial_policy import SpatialPolicy
 from .spatial_policy_v4 import SpatialPolicyV4
+from .spatial_policy_v5 import SpatialAfterstateV5
 from .afterstate_policy import AfterstatePolicy
 
 
@@ -11,12 +12,14 @@ MODEL_TYPES = {
     'v3': SpatialPolicy,
     'v4': SpatialPolicyV4,
     'v5': AfterstatePolicy,
+    'v5_hybrid': SpatialAfterstateV5,
 }
 
 MODEL_ALIASES = {
     'spatial': 'v3',
     'spatial_v4': 'v4',
     'afterstate': 'v5',
+    'spatial_afterstate': 'v5_hybrid',
 }
 
 
