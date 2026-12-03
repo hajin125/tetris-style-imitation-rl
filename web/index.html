@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>5han AI 플레이</title><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><a class="brand" href="/"><span class="brand-mark">5H</span><span>AI 플레이<span class="subbrand">TETRIS IMITATION LAB</span></span></a><span class="local"><i></i> 로컬 실험실</span></header>
+  <main>
+    <div class="heading"><div><p class="eyebrow">WATCH THE POLICY</p><h1>AI의 다음 한 수</h1><p class="intro">5han을 학습한 모델의 선택과 플레이를 확인하세요.</p></div><div class="status" id="status" role="status" aria-live="polite">모델을 불러오는 중</div></div>
+    <section class="toolbar" aria-label="플레이 설정">
+      <label class="model-label">모델<select id="model" aria-label="모델 선택"></select></label>
+      <label>피스 seed<input id="seed" type="number" min="0" max="2147483647" value="42"></label>
+      <label>피스 제한<input id="limit" type="number" min="1" max="2000" value="200"></label>
+      <button id="reset" class="secondary">새 게임</button>
+    </section>
+    <div id="error" role="alert" hidden></div>
+    <div class="workspace">
+      <section class="play-panel" aria-label="AI 플레이 보드">
+        <div class="play-title"><span><i class="live-dot"></i> <span id="policy-label">AI</span></span><span id="game-count">0 / 200</span></div>
+        <div class="field-layout">
+          <aside class="hold-panel"><p class="slot-label">HOLD</p><canvas id="hold" width="96" height="72" aria-label="홀드 피스"></canvas><div class="board-note"><span>동일 seed</span><strong>동일 피스 순서</strong></div></aside>
+          <div class="board-wrap"><canvas id="board" width="280" height="560" aria-label="10열 20행 테트리스 보드"></canvas><div id="game-overlay" hidden></div><span id="hidden-rows" class="hidden-rows" hidden></span></div>
+          <aside class="next-panel"><p class="slot-label">NEXT</p><div id="queue" aria-label="다음 피스 5개"></div></aside>
+        </div>
+        <div class="transport"><button id="play" class="primary" aria-pressed="false">▶ 재생</button><button id="step" class="secondary">한 수 진행</button><label>속도<select id="speed"><option value="0.5">0.5 PPS</option><option value="1">1 PPS</option><option value="2" selected>2 PPS</option><option value="4">4 PPS</option><option value="8">8 PPS</option></select></label></div>
+        <div class="stats"><div><span>배치 피스</span><strong id="pieces">0</strong></div><div><span>클리어 라인</span><strong id="lines">0</strong></div><div><span>공격량</span><strong id="attack">0</strong></div><div><span>피스당 공격</span><strong id="app">0.00</strong></div></div>
+        <p class="mode-note">솔로 플레이 · 가비지 공격을 받지 않는 환경</p>
+      </section>
+      <aside class="inspector">
+        <section class="panel"><div class="panel-heading"><h2>다음 선택</h2><span class="tag">TOP 3</span></div><p class="description">후보를 선택하면 보드에서 위치를 확인할 수 있습니다.</p><div id="candidates" class="candidates"></div><div class="last-action"><span>마지막 착수</span><strong id="last-action">아직 배치하지 않았습니다</strong></div></section>
+        <section class="panel"><div class="panel-heading"><h2>모델 성능</h2><span class="tag">5HAN</span></div><div class="accuracy"><div><span>Validation top-1</span><strong id="validation">—</strong></div><div><span>Held-out test</span><strong id="test">—</strong></div></div><div id="curve" class="curve" aria-label="학습과 validation 정확도 곡선"></div><div class="legend"><span><i class="train-line"></i> 학습</span><span><i class="validation-line"></i> Validation</span></div><p id="training-status" class="description">실험 기록을 불러오는 중입니다.</p><p class="metric-note">정확도는 리플레이의 실제 후보 선택을 맞힌 비율입니다.</p></section>
+      </aside>
+    </div>
+    <section class="experiments panel"><div class="panel-heading"><h2>실험 비교</h2><span class="description">학습 기록 자동 갱신</span></div><div class="table-scroll"><table><thead><tr><th>실험</th><th>모델</th><th>진행</th><th>Validation</th><th>Test</th><th>상태</th></tr></thead><tbody id="experiments"></tbody></table></div></section>
+    <footer>모델 비교에는 동일한 데이터 분할·seed·학습 예산을 사용하세요.</footer>
+  </main><script type="module" src="/app.js"></script>
+</body>
+</html>
