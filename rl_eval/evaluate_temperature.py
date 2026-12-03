@@ -80,6 +80,7 @@ def plot_temperature_ablation(grouped: dict, temps: List[float], ref_app: float,
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--rl-root", default="runs/rl")
+    p.add_argument("--bc-ckpt", default="runs/stage2_bc/best.pt")
     p.add_argument("--output-dir", default="results")
     p.add_argument("--temps", type=float, nargs="+", default=[0.0, 0.5, 0.7, 0.85, 1.0])
     p.add_argument("--matches", type=int, default=144)
@@ -96,12 +97,12 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     ref_all = extract_5han_reference_style("data/cache")
-    ref_bc = load_model("runs/stage2_bc/best.pt", device=device)
+    ref_bc = load_model(args.bc_ckpt, device=device)
     base_v29 = load_model("runs/5han/v29/archive_pretrain_seed42/best.pt", device=device)
     opp_models = {"stage2_bc": ref_bc, "base_bc": base_v29}
 
     targets: List[Tuple[str, str, Path]] = [
-        ("stage2_bc", "seed42", Path("runs/stage2_bc/best.pt")),
+        ("stage2_bc", "seed42", Path(args.bc_ckpt)),
     ]
     for cond in ("ppo_beta0", "ppo_beta0.08", "grpo_beta0.08"):
         for s in (42, 100, 2026):

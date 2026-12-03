@@ -400,6 +400,8 @@ def generate_figures(summary: dict, ref_style: dict, rl_root: Path, fig_dir: Pat
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--rl-root", default="runs/rl")
+    p.add_argument("--bc-ckpt", default="runs/stage2_bc/best.pt")
+    p.add_argument("--data-dir", default="data/5han_augmented")
     p.add_argument("--output-dir", default="results")
     p.add_argument("--matches", type=int, default=192)
     p.add_argument("--num-envs", type=int, default=64)
@@ -417,9 +419,10 @@ def main():
 
     print("[Eval] Loading 5han held-out test set & reference style profile...", flush=True)
     _, _, split_groups, test_loader = load_test_data(
-        "data/5han_augmented", "runs/5han/v3/spatial_seed42/config.json"
+        args.data_dir, "runs/5han/v3/spatial_seed42/config.json"
     )
-    ref_all = extract_5han_reference_style("data/cache")
+    all_mids = split_groups["train"] + split_groups["validation"] + split_groups["test"]
+    ref_all = extract_5han_reference_style("data/cache", match_ids=all_mids)
     ref_train = extract_5han_reference_style("data/cache", match_ids=split_groups["train"])
     ref_held = extract_5han_reference_style("data/cache", match_ids=split_groups["validation"] + split_groups["test"])
     human_floor_js = compute_style_divergence(ref_held, ref_train)
@@ -430,7 +433,7 @@ def main():
         flush=True,
     )
 
-    ref_bc = load_model("runs/stage2_bc/best.pt", device=device)
+    ref_bc = load_model(args.bc_ckpt, device=device)
     base_v29 = load_model("runs/5han/v29/archive_pretrain_seed42/best.pt", device=device)
     opp_models = {"stage2_bc": ref_bc, "base_bc": base_v29}
 
@@ -438,7 +441,7 @@ def main():
     targets: List[Tuple[str, str, Path]] = [
         ("pure_bc_scratch", "seed42", Path("runs/5han/v3/spatial_seed42/best.pt")),
         ("stage1_base", "seed42", Path("runs/5han/v29/archive_pretrain_seed42/best.pt")),
-        ("stage2_bc", "seed42", Path("runs/stage2_bc/best.pt")),
+        ("stage2_bc", "seed42", Path(args.bc_ckpt)),
     ]
     rl_conditions = [
         "ppo_beta0",

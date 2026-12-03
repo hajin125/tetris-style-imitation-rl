@@ -31,17 +31,20 @@ def main():
     p.add_argument("--critic-lr", type=float, default=5e-4)
     p.add_argument("--eval-interval", type=int, default=8)
     p.add_argument("--eval-matches", type=int, default=96)
+    p.add_argument("--bc-ckpt", default="runs/stage2_bc/best.pt")
+    p.add_argument("--data-dir", default="data/5han_augmented")
     p.add_argument("--output-root", default="runs/rl")
     p.add_argument("--results-dir", default="results")
+    p.add_argument("--conditions", nargs="+", default=None, help="Optional subset of condition prefixes to run")
     p.add_argument("--skip-eval", action="store_true")
     args = p.parse_args()
 
     out_root = Path(args.output_root)
     out_root.mkdir(parents=True, exist_ok=True)
 
-    # Run seed-major order (all 5 conditions on seed 42 first, then 100, then 2026)
-    # so even midway we see the full Pareto curve across conditions!
-    jobs = [(algo, beta, f"{prefix}_seed{seed}", seed) for seed in SEEDS for algo, beta, prefix in CONDITIONS]
+    active_conds = [c for c in CONDITIONS if args.conditions is None or c[2] in args.conditions]
+    # Run seed-major order (all conditions on seed 42 first, then 100, then 2026)
+    jobs = [(algo, beta, f"{prefix}_seed{seed}", seed) for seed in SEEDS for algo, beta, prefix in active_conds]
     t_global = time.perf_counter()
 
     for idx, (algo, beta, run_name, seed) in enumerate(jobs, start=1):
@@ -59,6 +62,8 @@ def main():
             "--beta", str(beta),
             "--seed", str(seed),
             "--name", run_name,
+            "--bc-ckpt", args.bc_ckpt,
+            "--data-dir", args.data_dir,
             "--output-root", str(out_root),
             "--total-steps", str(args.total_steps),
             "--actor-lr", str(args.actor_lr),
@@ -86,6 +91,8 @@ def main():
         eval_cmd = [
             sys.executable, "-u", "-m", "rl_eval.evaluate_suite",
             "--rl-root", str(out_root),
+            "--bc-ckpt", args.bc_ckpt,
+            "--data-dir", args.data_dir,
             "--output-dir", args.results_dir,
             "--matches", "192",
             "--ckpt-name", "last.pt",

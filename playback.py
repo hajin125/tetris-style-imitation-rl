@@ -5,6 +5,7 @@ from engine import GameRules, PieceType, TetrisBoard, TETROMINO_BLOCKS
 from engine.rng import BagGenerator
 from inference import decision_sample, rank_actions, action_dict
 from baselines import candidate_score
+from rl_env.fast_board import SEASON2_LEAGUE_RULES
 
 
 class SoloGame:
@@ -14,7 +15,7 @@ class SoloGame:
             raise ValueError('seed must be a nonnegative 31-bit integer and max_pieces positive')
         self.model, self.seed, self.max_pieces = model, seed, max_pieces
         self.ranker = ranker
-        self.rules = rules or GameRules()
+        self.rules = rules or SEASON2_LEAGUE_RULES
         self.bag, self.board = BagGenerator(seed), board_factory()
         self.current, self.held = self.bag.next_piece(), PieceType.NONE
         self.combo, self.b2b = -1, 0

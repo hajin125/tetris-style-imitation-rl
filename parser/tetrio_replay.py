@@ -97,21 +97,34 @@ class TetrioReplayParser:
         return samples
 
 
+KNOWN_PLAYER_UIDS = {
+    '5han': '5e9d4eec530bc13f9fdcd2c0',
+}
+
+
 class MultiplayerLeagueParser:
-    def __init__(self, match_data, target_username='5han', strict=True):
+    def __init__(self, match_data, target_username='5han', strict=True, target_uid=None):
         self.match_data = match_data
         self.target_username = target_username.lower()
+        self.target_uid = target_uid if target_uid is not None else KNOWN_PLAYER_UIDS.get(self.target_username)
         self.strict = strict
         self.rounds = match_data.get('replay', {}).get('rounds', [])
         if not self.rounds:
             raise ReplayError('Expected a multiplayer .ttrm replay with replay.rounds')
         self.reports = []
 
+    def _is_target(self, player):
+        if player.get('username', '').lower() == self.target_username:
+            return True
+        if self.target_uid and player.get('id') == self.target_uid:
+            return True
+        return False
+
     def parse_match(self):
         samples = []
         self.reports = []
         for rid, players in enumerate(self.rounds):
-            target = next((p for p in players if p.get('username', '').lower() == self.target_username), None)
+            target = next((p for p in players if self._is_target(p)), None)
             if not target:
                 continue
             opponent = next((p for p in players if p is not target), None)
