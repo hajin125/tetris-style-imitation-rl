@@ -96,3 +96,37 @@ def test_multitask_hold_and_value_losses_backprop():
     total.backward()
     assert v5.after_transformer.out_proj.weight.grad is not None
     assert v5.after_transformer.out_proj.weight.grad.abs().sum().item() > 0.0
+
+
+def test_actor_critic_v5_roundtrip_parity(tmp_path):
+    from inference import model_from_checkpoint
+    from rl_algo.actor_critic import load_actor_critic
+
+    v5 = SpatialAfterstateV5(
+        channels=16, blocks=2, context_dim=32, hidden_dim=64, dropout=0.0, after_dim=32, set_d_model=48
+    ).eval()
+    ck_path = tmp_path / "bc_v4_test.pt"
+    torch.save(
+        {
+            "feature_schema": 4,
+            "model_type": "v5_hybrid",
+            "model_args": v5.base_model_args,
+            "model_state": v5.state_dict(),
+            "config": {"player": "5han", "model_type": "v5_hybrid"},
+        },
+        ck_path,
+    )
+    ac = load_actor_critic(str(ck_path), device=torch.device("cpu")).eval()
+    batch = _dummy_v4_batch(bsz=3, k=10)
+    with torch.no_grad():
+        l_bc = v5(**batch)["logits"]
+        out_ac = ac(**batch)
+    diff = (l_bc - out_ac["logits"]).masked_select(batch["cand_mask"]).abs().max().item()
+    assert diff < 1e-5
+    assert out_ac["value"].shape == (3,)
+
+    exported = ac.export_policy_checkpoint({"name": "smoke"}, {"update": 1, "val_top1": 0.7})
+    reloaded = model_from_checkpoint(exported, device="cpu")
+    with torch.no_grad():
+        l_re = reloaded(**batch)["logits"]
+    assert (l_bc - l_re).masked_select(batch["cand_mask"]).abs().max().item() < 1e-5

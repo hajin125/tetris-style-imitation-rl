@@ -123,6 +123,8 @@ def eval_online_xplus_suite(
     wins = np.array([c["win"] for c in completed], dtype=np.float64)
     wr = float(wins.mean())
     wr_se = float(wins.std(ddof=1) / math.sqrt(max(1, len(wins))))
+    all_h = [r[4] for c in completed for r in c["agent_telemetry"].get("step_records", [])]
+    pct_h_ge14 = float(np.mean([h >= 14 for h in all_h])) if all_h else 0.0
     summary = {
         "matches": len(completed),
         "win_rate": wr,
@@ -135,6 +137,8 @@ def eval_online_xplus_suite(
         "mean_app": float(np.mean([c["agent_app"] for c in completed])),
         "mean_net_app": float(np.mean([c.get("agent_net_app", c["agent_app"]) for c in completed])),
         "mean_pieces": float(np.mean([c["agent_telemetry"]["pieces"] for c in completed])),
+        "mean_height": float(np.mean([c["agent_telemetry"]["mean_height"] for c in completed])),
+        "pct_h_ge14": pct_h_ge14,
         "mean_holes": float(np.mean([c["agent_telemetry"]["mean_holes"] for c in completed])),
         "mean_max_b2b": float(np.mean([c["agent_telemetry"]["max_b2b"] for c in completed])),
     }
@@ -172,7 +176,7 @@ def eval_offline_safe_crisis_kl(model, ref_bc, test_loader, device, h0: float = 
     }
 
 
-def plot_v3_figures(grouped_online: dict, grouped_off: dict, ref_5han: dict, human_floor: dict, fig_dir: Path, main_t: str = "0"):
+def plot_v3_figures(grouped_online: dict, grouped_off: dict, ref_5han: dict, human_floor: dict, fig_dir: Path, main_t: str = "0", bc_label: str = "BC_v3"):
     fig_dir.mkdir(parents=True, exist_ok=True)
     plt.rcParams.update({"font.size": 9.2, "axes.grid": True, "grid.alpha": 0.3})
 
@@ -275,7 +279,7 @@ def plot_v3_figures(grouped_online: dict, grouped_off: dict, ref_5han: dict, hum
             ax.text(xr[i], max(sm[i] + sc[i], cm[i] + cc[i]) + 0.005, f"{sel:.2f}x", ha="center", fontsize=8.5, fontweight="bold")
         ax.set_xticks(xr)
         ax.set_xticklabels(rl_keys, rotation=24, ha="right", fontsize=8.2)
-        ax.set_ylabel("Held-Out 5han KL(pi || pi_BC_v3)")
+        ax.set_ylabel(f"Held-Out 5han KL(pi || pi_{bc_label})")
         ax.set_title("State-Conditional Policy Drift: Safe vs. Crisis Selectivity")
         ax.legend(fontsize=8.5)
         fig.tight_layout()
@@ -286,6 +290,8 @@ def plot_v3_figures(grouped_online: dict, grouped_off: dict, ref_5han: dict, hum
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bc-v3-ckpt", required=True)
+    p.add_argument("--bc-label", default="stage2_bc_v3", help="Display label for the main BC reference checkpoint")
+    p.add_argument("--extra-bc-models", nargs="*", default=None, help="Optional extra name=ckpt_path BC baselines")
     p.add_argument("--bc-v2-ckpt", default="runs/stage2_bc_expanded/best.pt")
     p.add_argument("--base-ckpt", default="runs/5han/v29/archive_pretrain_seed42/best.pt")
     p.add_argument("--rl-root", default="runs/rl_v3")
@@ -338,8 +344,13 @@ def main():
 
     targets: List[Tuple[str, str, Path]] = [
         ("stage2_bc_v2", "seed42", Path(args.bc_v2_ckpt)),
-        ("stage2_bc_v3", "seed42", Path(args.bc_v3_ckpt)),
     ]
+    if args.extra_bc_models:
+        for item in args.extra_bc_models:
+            lbl, path_s = item.split("=", 1)
+            if Path(path_s).exists():
+                targets.append((lbl, "seed42", Path(path_s)))
+    targets.append((args.bc_label, "seed42", Path(args.bc_v3_ckpt)))
     rl_root = Path(args.rl_root)
     if rl_root.exists():
         found_rl: Dict[Tuple[str, int], Path] = {}
@@ -427,6 +438,7 @@ def main():
                 rec_on = {
                     "group": gkey, "seed": slabel, "temp": temp,
                     **on_m, **xp_div, **turing,
+                    "tank_dig_rate": float(ai_xp.get("tank_dig_rate", 0.0)),
                     "eval_sec": round(time.perf_counter() - t0, 1),
                 }
                 per_on.append(rec_on)
@@ -458,7 +470,7 @@ def main():
 
     on_keys = [
         "win_rate", "wr_vs_bc", "wr_vs_v29", "wr_vs_spike", "wr_vs_downstack",
-        "mean_apm", "mean_app", "mean_holes",
+        "mean_apm", "mean_app", "mean_height", "pct_h_ge14", "mean_holes", "tank_dig_rate",
         "js_xplus_mean", "js_clear", "js_opener35", "js_surge_profile", "js_burst4", "js_skirmish", "js_well_ref",
         "turing_lr", "turing_rf", "turing_gb", "turing_mean",
         "b2b_retention_ai", "surge_own_h_ai", "surge_opp_h_ai", "surge_size_ai",
@@ -471,7 +483,7 @@ def main():
             runs = [r for r in per_on if r["group"] == gkey and r["temp"] == temp]
             entry = {"n_seeds": len(runs)}
             for mk in on_keys:
-                m, s, c = ci95_t([r[mk] for r in runs])
+                m, s, c = ci95_t([r.get(mk, float("nan")) for r in runs])
                 if len(runs) == 1 and mk == "win_rate":
                     c = runs[0]["win_rate_ci95"]
                 entry[mk] = {"mean": m, "std": s, "ci95": c}
@@ -517,7 +529,7 @@ def main():
             "",
             f"## 2. X+ 1v1 Performance & Nonlinear Turing Suite ({tlbl})",
             "",
-            "| Model | Seeds | Win Rate (%) | vs BCv3 (%) | vs v29 (%) | RAW APP (APM) | `JS_xplus` (↓) | `JS_well` (ref) | Turing LR / RF / GB (%) | Turing Mean (%) |",
+            f"| Model | Seeds | Win Rate (%) | vs {args.bc_label} (%) | vs v29 (%) | RAW APP (APM) | `JS_xplus` (↓) | `JS_well` (ref) | Turing LR / RF / GB (%) | Turing Mean (%) |",
             "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ])
         for gkey, by_t in grouped_on.items():
@@ -535,11 +547,11 @@ def main():
 
         md.extend([
             "",
-            f"## 3. Season 2 X+ Tactical Style Profile ({tlbl}) vs. Real 5han",
+            f"## 3. Season 2 X+ Tactical Style & Board Health ({tlbl}) vs. Real 5han",
             "",
-            "| Model | B2B>=4 Ret (%) | Surge Own/Opp H | Surge Size | 4-pc Max Burst | ±3 Surge Extra | Inc>=4 Cancel / CBlock / Tank (%) |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
-            f"| **Real 5han (Human)** | **{ref_all['b2b_retention_rate']*100:.1f}** | **{ref_all['surge_own_h_mean']:.1f} / {ref_all['surge_opp_h_mean']:.1f}** | **{ref_all['surge_size_mean']:.2f}** | **{ref_all['burst4_max_mean']:.1f}** | **{ref_all['surge_window_extra_mean']:.1f}** | **{ref_all['skirmish_cancel_rate']*100:.1f} / {ref_all['skirmish_cblock_rate']*100:.1f} / {ref_all['skirmish_tank_rate']*100:.1f}** |",
+            "| Model | B2B>=4 Ret (%) | Surge Own/Opp H | Surge Size | 4-pc Max Burst | ±3 Surge Extra | Inc>=4 Cancel / CBlock / Tank (%) | Mean H (`h>=14%`) | Holes | Dig<=3 (%) |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            f"| **Real 5han (Human)** | **{ref_all['b2b_retention_rate']*100:.1f}** | **{ref_all['surge_own_h_mean']:.1f} / {ref_all['surge_opp_h_mean']:.1f}** | **{ref_all['surge_size_mean']:.2f}** | **{ref_all['burst4_max_mean']:.1f}** | **{ref_all['surge_window_extra_mean']:.1f}** | **{ref_all['skirmish_cancel_rate']*100:.1f} / {ref_all['skirmish_cblock_rate']*100:.1f} / {ref_all['skirmish_tank_rate']*100:.1f}** | **9.36 (17.8%)** | **4.46** | **{ref_all.get('tank_dig_rate', 0.29)*100:.1f}** |",
         ])
         for gkey, by_t in grouped_on.items():
             e = by_t[tk]
@@ -548,11 +560,13 @@ def main():
                 f"{e['surge_own_h_ai']['mean']:.1f} / {e['surge_opp_h_ai']['mean']:.1f} | "
                 f"{e['surge_size_ai']['mean']:.2f} | {e['burst4_max_ai']['mean']:.1f} | "
                 f"{e['surge_win_extra_ai']['mean']:.1f} | "
-                f"{e['skirmish_cancel_ai']['mean']*100:.1f} / {e['skirmish_cblock_ai']['mean']*100:.1f} / {e['skirmish_tank_ai']['mean']*100:.1f} |"
+                f"{e['skirmish_cancel_ai']['mean']*100:.1f} / {e['skirmish_cblock_ai']['mean']*100:.1f} / {e['skirmish_tank_ai']['mean']*100:.1f} | "
+                f"{e['mean_height']['mean']:.2f} ({e['pct_h_ge14']['mean']*100:.1f}%) | "
+                f"{e['mean_holes']['mean']:.2f} | {e['tank_dig_rate']['mean']*100:.1f} |"
             )
 
     (out_dir / "summary_table.md").write_text("\n".join(md) + "\n", encoding="utf-8")
-    plot_v3_figures(grouped_on, grouped_off, ref_all, human_floor, out_dir / "figures", main_t=f"{args.temps[0]:g}")
+    plot_v3_figures(grouped_on, grouped_off, ref_all, human_floor, out_dir / "figures", main_t=f"{args.temps[0]:g}", bc_label=args.bc_label)
     print(f"[v3 Eval] Saved master tables, JSON, and 4 figures -> {out_dir}", flush=True)
 
 

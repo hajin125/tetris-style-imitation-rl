@@ -650,6 +650,20 @@ def main():
             "four_phase_test": four_phase,
         },
     )
+    (out_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "player": "5han",
+                "model_type": "v5_hybrid",
+                "feature_schema": FEATURE_SCHEMA_V4,
+                "name": out_dir.name,
+                "model_args": model.base_model_args,
+                **vars(args),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
     (out_dir / "metrics.json").write_text(
         json.dumps(
             {

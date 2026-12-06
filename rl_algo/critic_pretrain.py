@@ -19,7 +19,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Subset
 
-from rl_algo.actor_critic import SpatialActorCriticV4
+from rl_algo.actor_critic import load_actor_critic
 from split_protocol import read_split_reference
 from v4_features import CachedReplayDatasetV4, collate_v4_batch, split_v4_with_reference
 
@@ -33,7 +33,7 @@ def set_seed(seed: int):
 
 
 @torch.inference_mode()
-def eval_critic(model: SpatialActorCriticV4, loader: DataLoader, gamma: float, device: torch.device) -> dict:
+def eval_critic(model, loader: DataLoader, gamma: float, device: torch.device) -> dict:
     model.eval()
     preds, targets, wins = [], [], []
     for batch in loader:
@@ -90,7 +90,7 @@ def main():
     val_loader = DataLoader(Subset(ds, indices["validation"]), batch_size=256, shuffle=False, collate_fn=collate_v4_batch)
     test_loader = DataLoader(Subset(ds, indices["test"]), batch_size=256, shuffle=False, collate_fn=collate_v4_batch)
 
-    model = SpatialActorCriticV4.from_bc_checkpoint(args.bc_ckpt, device=device)
+    model = load_actor_critic(args.bc_ckpt, device=device)
     # Freeze policy backbone 100%; train ONLY value_head
     for p_ in model.policy_parameters():
         p_.requires_grad_(False)
