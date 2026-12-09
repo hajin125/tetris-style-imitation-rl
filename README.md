@@ -128,12 +128,23 @@
 
 ### 6.2 환경 설치 및 로컬 웹 아레나 실행 (즉시 체험)
 
+**방법 A: `uv` 사용 (권장 — 별도 Python 설치·가상환경 활성화 불필요)**
+
 ```bash
-# 1) 의존성 설치 (Python 3.11+)
+# 1) 의존성 및 가상환경 자동 설치 (Python 3.11)
 uv sync --extra test
-# 또는: pip install -e ".[test]"
 
 # 2) 로컬 1대1 웹 아레나 실행 (release_models/ 5종 모델 자동 인식)
+uv run python web_server.py --port 8765
+```
+
+**방법 B: 표준 `pip` + 가상환경 사용 (Python 3.11+ 설치 환경)**
+
+```bash
+python -m venv .venv
+# Windows (PowerShell): .\.venv\Scripts\Activate.ps1
+# Linux / macOS:        source .venv/bin/activate
+pip install -e ".[test]"
 python web_server.py --port 8765
 ```
 
@@ -141,21 +152,24 @@ python web_server.py --port 8765
 
 ### 6.3 테스트 및 학습·평가 재현 명령어
 
+(`pip` 가상환경을 활성화한 상태라면 아래 명령에서 `uv run `을 생략하고 바로 실행할 수 있습니다.)
+
 ```bash
 # 전체 56개 단위·통합 테스트 (시즌 2 물리, 리플레이 파서, BFS, 웹 API)
-pytest -q
+uv run pytest -q
 
-# Rust 엔진 3단계 검증 (시즌 2 전투 물리 1,152개 조합 오차 0건 + 속도 벤치마크)
-python rust_engine/verify_and_benchmark.py
+# Rust 엔진 3단계 검증 (시즌 2 전투 물리 1,152개 조합 오차 0건 + Numba 대비 속도 벤치마크)
+uv sync --extra numba
+uv run python rust_engine/verify_and_benchmark.py
 
 # Stage 2 BC 학습 / Stage 3 5종 RL x 3-Seed 일괄 실행 / RL Only Rust CEM 진화
-python finetune_bc_v4.py --help
-python run_v4_experiments.py --seeds 42 100 2026
-python -m rl_algo.train_rust_alien --help
+uv run python finetune_bc_v4.py --help
+uv run python run_v4_experiments.py --seeds 42 100 2026
+uv run python -m rl_algo.train_rust_alien --help
 
 # 공식 평가 스위트 재현
-python -m rl_eval.evaluate_v3 --help
-python -m rl_eval.evaluate_rust_alien --help
+uv run python -m rl_eval.evaluate_v3 --help
+uv run python -m rl_eval.evaluate_rust_alien --help
 ```
 
 ---
