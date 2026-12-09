@@ -1,7 +1,7 @@
 # 프로 플레이스타일 모방 강화학습 AI (TETR.IO 시즌 2 1대1 대전)
 
 - **팀 구성**: **1인 팀**
-- **최종 발표 보고서 (PPT · 35슬라이드 · GIF 및 정량 그래프 포함)**: [`docs/5han_report/5han_style_report_final.pptx`](docs/5han_report/5han_style_report_final.pptx)
+- **최종 발표 보고서 (PPT · 35슬라이드 · GIF 및 정량 그래프 포함)**: [20242261_전하진_강화학습개론_프로젝트보고서.pptx](docs/5han_report/20242261_전하진_강화학습개론_프로젝트보고서.pptx)
 - **인터랙티브 보고서 (HTML · 18슬라이드 · GIF 내장)**: [`docs/5han_report/5han_style_report.html`](docs/5han_report/5han_style_report.html)
 - **학습된 모델 다운로드 (바로 실행 가능)**: [`release_models/`](#6-학습된-모델-다운로드-및-실행-방법) (`BC`, `BC + RL` 3-Seed, `RL Only` Rust 6-Ply + 네이티브 엔진 포함)
 
@@ -198,7 +198,7 @@ uv run python -m rl_eval.evaluate_rust_alien --help
 │   ├── v4_final/                 # BC + 5종 RL 3-Seed 공식 평가 JSON · 표 · 그래프
 │   └── rust_alien_comparison/    # RL Only (Rust 6-Ply) 비교 JSON · 진화 곡선 · 대전 GIF
 ├── docs/5han_report/
-│   ├── 5han_style_report_final.pptx         # 최종 제출 PPT 보고서 (35슬라이드 · GIF · 정량 그래프)
+│   ├── 20242261_전하진_강화학습개론_프로젝트보고서.pptx  # 최종 제출 PPT 보고서 (35슬라이드 · GIF · 정량 그래프)
 │   ├── 5han_style_report.html               # 18슬라이드 HTML 보고서 (GIF 내장)
 │   └── slide_assets/                        # TETR.IO 스타일 애니메이션 GIF 및 비교 차트
 ├── finetune_bc_v4.py             # Stage 2 BC 학습 진입점
