@@ -150,6 +150,8 @@ python web_server.py --port 8765
 
 실행 후 브라우저에서 `http://127.0.0.1:8765`에 접속하면 `[Release] BC + RL`, `[Release] BC`, `[Release] RL Only` 및 휴리스틱 상대를 선택해 실시간 1대1 대전 관전·비교를 바로 실행할 수 있습니다.
 
+> **GPU 가속 안내**: `web_server.py`는 기본값 `--device auto`로 동작해 CUDA/ROCm GPU가 감지되면 자동으로 GPU 추론을 사용합니다(신경망 1수 기준 GPU 약 23ms vs CPU 약 484ms, 약 21배 가속; GPU 미지원 환경은 자동 CPU 폴백). 빠른 실시간 관전·학습·평가를 위해 환경에 맞는 GPU용 PyTorch(NVIDIA CUDA 또는 AMD ROCm) 설치를 권장합니다. 강제 지정 시 `--device cuda` 또는 `--device cpu` 옵션을 사용할 수 있습니다.
+
 ### 6.3 테스트 및 학습·평가 재현 명령어
 
 (`pip` 가상환경을 활성화한 상태라면 아래 명령에서 `uv run `을 생략하고 바로 실행할 수 있습니다.)

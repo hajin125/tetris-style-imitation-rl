@@ -437,10 +437,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8765)
-    parser.add_argument('--device', default='cpu')
+    parser.add_argument('--device', default='auto', help='Inference device: auto (GPU if available else cpu), cuda, or cpu')
     parser.add_argument('--threads', type=int, default=2)
     parser.add_argument('--root', type=Path, default=Path.cwd(), help='Project directory containing runs/; default: current directory')
     args = parser.parse_args()
+    if args.device == 'auto':
+        args.device = 'cuda' if torch.cuda.is_available() else 'cpu'
     if args.threads <= 0 or not 0 < args.port <= 65535:
         parser.error('threads and port must be positive, port at most 65535')
     torch.set_num_threads(args.threads)
