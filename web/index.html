@@ -1,39 +1,302 @@
 <!doctype html>
 <html lang="ko">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>5han AI 플레이</title><link rel="stylesheet" href="/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>5han AI Arena · TETR.IO Season 2</title>
+  <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header><a class="brand" href="/"><span class="brand-mark">5H</span><span>AI 플레이<span class="subbrand">TETRIS IMITATION LAB</span></span></a><span class="local"><i></i> 로컬 실험실</span></header>
-  <main>
-    <div class="heading"><div><p class="eyebrow">WATCH THE POLICY</p><h1>AI의 다음 한 수</h1><p class="intro">5han을 학습한 모델의 선택과 플레이를 확인하세요.</p></div><div class="status" id="status" role="status" aria-live="polite">모델을 불러오는 중</div></div>
-    <section class="toolbar" aria-label="플레이 설정">
-      <label class="model-label">모델<select id="model" aria-label="모델 선택"></select></label>
-      <label>피스 seed<input id="seed" type="number" min="0" max="2147483647" value="42"></label>
-      <label>피스 제한<input id="limit" type="number" min="1" max="2000" value="200"></label>
-      <button id="reset" class="secondary">새 게임</button>
-    </section>
-    <div id="error" role="alert" hidden></div>
-    <div class="workspace">
-      <section class="play-panel" aria-label="AI 플레이 보드">
-        <div class="play-title"><span><i class="live-dot"></i> <span id="policy-label">AI</span></span><span id="game-count">0 / 200</span></div>
-        <div class="field-layout">
-          <aside class="hold-panel"><p class="slot-label">HOLD</p><canvas id="hold" width="96" height="72" aria-label="홀드 피스"></canvas><div class="board-note"><span>동일 seed</span><strong>동일 피스 순서</strong></div></aside>
-          <div class="board-wrap"><canvas id="board" width="280" height="560" aria-label="10열 20행 테트리스 보드"></canvas><div id="game-overlay" hidden></div><span id="hidden-rows" class="hidden-rows" hidden></span></div>
-          <aside class="next-panel"><p class="slot-label">NEXT</p><div id="queue" aria-label="다음 피스 5개"></div></aside>
-        </div>
-        <div class="transport"><button id="play" class="primary" aria-pressed="false">▶ 재생</button><button id="step" class="secondary">한 수 진행</button><label>속도<select id="speed"><option value="0.5">0.5 PPS</option><option value="1">1 PPS</option><option value="2" selected>2 PPS</option><option value="4">4 PPS</option><option value="8">8 PPS</option></select></label></div>
-        <div class="stats"><div><span>배치 피스</span><strong id="pieces">0</strong></div><div><span>클리어 라인</span><strong id="lines">0</strong></div><div><span>공격량</span><strong id="attack">0</strong></div><div><span>피스당 공격</span><strong id="app">0.00</strong></div></div>
-        <p class="mode-note">솔로 플레이 · 가비지 공격을 받지 않는 환경</p>
-      </section>
-      <aside class="inspector">
-        <section class="panel"><div class="panel-heading"><h2>다음 선택</h2><span class="tag">TOP 3</span></div><p class="description">후보를 선택하면 보드에서 위치를 확인할 수 있습니다.</p><div id="candidates" class="candidates"></div><div class="last-action"><span>마지막 착수</span><strong id="last-action">아직 배치하지 않았습니다</strong></div></section>
-        <section class="panel"><div class="panel-heading"><h2>모델 성능</h2><span class="tag">5HAN</span></div><div class="accuracy"><div><span>Validation top-1</span><strong id="validation">—</strong></div><div><span>Held-out test</span><strong id="test">—</strong></div></div><div id="curve" class="curve" aria-label="학습과 validation 정확도 곡선"></div><div class="legend"><span><i class="train-line"></i> 학습</span><span><i class="validation-line"></i> Validation</span></div><p id="training-status" class="description">실험 기록을 불러오는 중입니다.</p><p class="metric-note">정확도는 리플레이의 실제 후보 선택을 맞힌 비율입니다.</p></section>
-      </aside>
+  <header>
+    <a class="brand" href="/">
+      <span class="brand-mark">5H</span>
+      <span>AI Arena<span class="subbrand">TETR.IO SEASON 2 IMITATION LAB</span></span>
+    </a>
+    <nav class="mode-tabs" role="tablist" aria-label="모드 선택">
+      <button id="tab-battle" class="mode-tab active" role="tab" aria-selected="true">⚔️ 1v1 대전</button>
+      <button id="tab-solo" class="mode-tab" role="tab" aria-selected="false">🎯 솔로 분석</button>
+    </nav>
+    <div class="header-right">
+      <div class="sound-ctrl">
+        <button id="sound-toggle" class="icon-btn" title="사운드 켜기/끄기" aria-pressed="true">🔊 ON</button>
+        <input id="sound-volume" type="range" min="0" max="100" value="65" aria-label="사운드 볼륨">
+      </div>
+      <span class="local"><i></i><span id="device-badge">로컬</span></span>
     </div>
-    <section class="experiments panel"><div class="panel-heading"><h2>실험 비교</h2><span class="description">학습 기록 자동 갱신</span></div><div class="table-scroll"><table><thead><tr><th>실험</th><th>모델</th><th>진행</th><th>Validation</th><th>Test</th><th>상태</th></tr></thead><tbody id="experiments"></tbody></table></div></section>
-    <footer>모델 비교에는 동일한 데이터 분할·seed·학습 예산을 사용하세요.</footer>
-  </main><script type="module" src="/app.js"></script>
+  </header>
+
+  <main>
+    <div id="error" role="alert" hidden></div>
+
+    <!-- ==================== 1v1 BATTLE ARENA (DEFAULT) ==================== -->
+    <section id="battle-view" class="view">
+      <div class="battle-controls panel">
+        <div class="player-picker p1-picker">
+          <span class="side-pill p1">P1</span>
+          <label class="grow">모델<select id="b-p1-model" aria-label="P1 모델"></select></label>
+          <label class="narrow">PPS<input id="b-p1-pps" type="number" step="0.1" min="0.5" max="10" value="3.5"></label>
+          <label class="narrow">Temp<select id="b-p1-temp">
+            <option value="0" selected>0.0 (Greedy)</option>
+            <option value="0.3">0.3</option>
+            <option value="0.5">0.5</option>
+            <option value="0.7">0.7</option>
+            <option value="1.0">1.0</option>
+          </select></label>
+        </div>
+
+        <button id="b-swap" class="secondary swap-btn" title="P1 / P2 모델 교체">⇄</button>
+
+        <div class="player-picker p2-picker">
+          <span class="side-pill p2">P2</span>
+          <label class="grow">모델<select id="b-p2-model" aria-label="P2 모델"></select></label>
+          <label class="narrow">PPS<input id="b-p2-pps" type="number" step="0.1" min="0.5" max="10" value="3.5"></label>
+          <label class="narrow">Temp<select id="b-p2-temp">
+            <option value="0" selected>0.0 (Greedy)</option>
+            <option value="0.3">0.3</option>
+            <option value="0.5">0.5</option>
+            <option value="0.7">0.7</option>
+            <option value="1.0">1.0</option>
+          </select></label>
+        </div>
+
+        <div class="match-meta-ctrl">
+          <label class="narrow">Seed<div class="seed-row"><input id="b-seed" type="number" min="0" max="2147483647" value="101"><button id="b-rand-seed" class="secondary mini-btn" title="랜덤 시드">🎲</button></div></label>
+          <label class="narrow">최대 피스<input id="b-limit" type="number" min="20" max="2000" value="400"></label>
+          <button id="b-new" class="primary">새 대전</button>
+        </div>
+      </div>
+
+      <div class="arena-transport">
+        <button id="b-play" class="primary" aria-pressed="false">▶ 대전 시작</button>
+        <button id="b-step" class="secondary">한 수 진행</button>
+        <label class="inline-label">재생 배속
+          <select id="b-speed">
+            <option value="0.25">0.25x (초정밀)</option>
+            <option value="0.5">0.5x (슬로우)</option>
+            <option value="1" selected>1.0x (실시간)</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+            <option value="4">4.0x (초고속)</option>
+          </select>
+        </label>
+        <div class="clock-cluster">
+          <span class="clock-item">TIME <strong id="b-clock">00:00.0</strong></span>
+          <span class="clock-item mult-pill" id="b-mult-pill">MULT <strong id="b-mult">x1.00</strong></span>
+          <span class="status battle-status" id="b-status">대전 준비 중</span>
+        </div>
+      </div>
+
+      <div class="arena-stage" id="arena-stage">
+        <canvas id="fx-canvas" class="fx-overlay"></canvas>
+
+        <!-- P1 CARD -->
+        <article class="arena-player" id="p0-card" data-side="0">
+          <div class="player-header">
+            <span class="side-pill p1">P1</span>
+            <strong class="player-name" id="p0-name">Loading...</strong>
+            <span class="player-apm-badge"><span id="p0-apm-top">0.0</span> APM</span>
+          </div>
+          <div class="arena-field-grid">
+            <aside class="rail-left">
+              <div class="mini-box">
+                <span class="slot-label">HOLD</span>
+                <canvas id="p0-hold" width="90" height="62"></canvas>
+              </div>
+              <div class="b2b-box" id="p0-b2b-box" hidden>
+                <div class="b2b-title" id="p0-b2b-val">B2B x0</div>
+                <div class="surge-tag" id="p0-surge-val" hidden>SURGE +0</div>
+              </div>
+              <div class="callout-rail" id="p0-callouts"></div>
+            </aside>
+
+            <div class="board-group">
+              <div class="garbage-meter" id="p0-gb-meter" title="대기 중인 가비지">
+                <div class="gb-fill-ready" id="p0-gb-ready"></div>
+                <div class="gb-fill-delayed" id="p0-gb-delayed"></div>
+                <span class="gb-count" id="p0-gb-count" hidden>0</span>
+              </div>
+              <div class="board-shell" id="p0-shell">
+                <canvas id="p0-board" width="260" height="520"></canvas>
+                <div class="spike-layer" id="p0-spike"></div>
+                <span class="hidden-rows" id="p0-hidden" hidden></span>
+                <div class="ko-overlay" id="p0-overlay" hidden></div>
+              </div>
+            </div>
+
+            <aside class="rail-right">
+              <span class="slot-label">NEXT</span>
+              <div class="next-stack" id="p0-next"></div>
+            </aside>
+          </div>
+          <div class="player-stats">
+            <div><span>APM</span><strong id="p0-apm">0.0</strong></div>
+            <div><span>APP</span><strong id="p0-app">0.00</strong></div>
+            <div><span>VS</span><strong id="p0-vs">0.0</strong></div>
+            <div><span>PIECES</span><strong id="p0-pieces">0</strong></div>
+            <div><span>MAX B2B</span><strong id="p0-maxb2b">0</strong></div>
+            <div><span>SURGE</span><strong id="p0-surge">0</strong></div>
+          </div>
+        </article>
+
+        <!-- CENTER VS / EVENT FEED -->
+        <div class="arena-center">
+          <div class="vs-emblem">VS</div>
+          <div class="score-tug">
+            <div class="tug-labels"><span class="p1-txt" id="tug-p0">0</span><span>RAW ATK</span><span class="p2-txt" id="tug-p1">0</span></div>
+            <div class="tug-track"><div class="tug-fill" id="tug-fill" style="width:50%"></div></div>
+          </div>
+          <div class="combat-feed-wrap">
+            <span class="slot-label">COMBAT LOG</span>
+            <ul class="combat-feed" id="combat-feed"></ul>
+          </div>
+        </div>
+
+        <!-- P2 CARD -->
+        <article class="arena-player" id="p1-card" data-side="1">
+          <div class="player-header">
+            <span class="side-pill p2">P2</span>
+            <strong class="player-name" id="p1-name">Loading...</strong>
+            <span class="player-apm-badge"><span id="p1-apm-top">0.0</span> APM</span>
+          </div>
+          <div class="arena-field-grid">
+            <aside class="rail-left">
+              <div class="mini-box">
+                <span class="slot-label">HOLD</span>
+                <canvas id="p1-hold" width="90" height="62"></canvas>
+              </div>
+              <div class="b2b-box" id="p1-b2b-box" hidden>
+                <div class="b2b-title" id="p1-b2b-val">B2B x0</div>
+                <div class="surge-tag" id="p1-surge-val" hidden>SURGE +0</div>
+              </div>
+              <div class="callout-rail" id="p1-callouts"></div>
+            </aside>
+
+            <div class="board-group">
+              <div class="garbage-meter" id="p1-gb-meter" title="대기 중인 가비지">
+                <div class="gb-fill-ready" id="p1-gb-ready"></div>
+                <div class="gb-fill-delayed" id="p1-gb-delayed"></div>
+                <span class="gb-count" id="p1-gb-count" hidden>0</span>
+              </div>
+              <div class="board-shell" id="p1-shell">
+                <canvas id="p1-board" width="260" height="520"></canvas>
+                <div class="spike-layer" id="p1-spike"></div>
+                <span class="hidden-rows" id="p1-hidden" hidden></span>
+                <div class="ko-overlay" id="p1-overlay" hidden></div>
+              </div>
+            </div>
+
+            <aside class="rail-right">
+              <span class="slot-label">NEXT</span>
+              <div class="next-stack" id="p1-next"></div>
+            </aside>
+          </div>
+          <div class="player-stats">
+            <div><span>APM</span><strong id="p1-apm">0.0</strong></div>
+            <div><span>APP</span><strong id="p1-app">0.00</strong></div>
+            <div><span>VS</span><strong id="p1-vs">0.0</strong></div>
+            <div><span>PIECES</span><strong id="p1-pieces">0</strong></div>
+            <div><span>MAX B2B</span><strong id="p1-maxb2b">0</strong></div>
+            <div><span>SURGE</span><strong id="p1-surge">0</strong></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ==================== SOLO ANALYSIS VIEW ==================== -->
+    <section id="solo-view" class="view" hidden>
+      <div class="heading">
+        <div>
+          <p class="eyebrow">WATCH THE POLICY</p>
+          <h1>AI의 다음 한 수 (솔로)</h1>
+          <p class="intro">5han을 학습한 모델의 후보 확률과 클린필드 플레이를 정밀 분석합니다.</p>
+        </div>
+        <div class="status" id="status" role="status" aria-live="polite">모델을 불러오는 중</div>
+      </div>
+      <section class="toolbar" aria-label="플레이 설정">
+        <label class="model-label">모델<select id="model" aria-label="모델 선택"></select></label>
+        <label>피스 seed<input id="seed" type="number" min="0" max="2147483647" value="42"></label>
+        <label>피스 제한<input id="limit" type="number" min="1" max="2000" value="200"></label>
+        <button id="reset" class="secondary">새 게임</button>
+      </section>
+      <div class="workspace">
+        <section class="play-panel" aria-label="AI 플레이 보드">
+          <div class="play-title">
+            <span><i class="live-dot"></i> <span id="policy-label">AI</span></span>
+            <span id="game-count">0 / 200</span>
+          </div>
+          <div class="field-layout">
+            <aside class="hold-panel">
+              <p class="slot-label">HOLD</p>
+              <canvas id="hold" width="96" height="72" aria-label="홀드 피스"></canvas>
+              <div class="b2b-box" id="solo-b2b-box" hidden>
+                <div class="b2b-title" id="solo-b2b-val">B2B x0</div>
+                <div class="surge-tag" id="solo-surge-val" hidden>SURGE +0</div>
+              </div>
+              <div class="callout-rail" id="solo-callouts"></div>
+            </aside>
+            <div class="board-wrap board-shell" id="solo-shell">
+              <canvas id="board" width="280" height="560" aria-label="10열 20행 테트리스 보드"></canvas>
+              <div class="spike-layer" id="solo-spike"></div>
+              <div id="game-overlay" hidden></div>
+              <span id="hidden-rows" class="hidden-rows" hidden></span>
+            </div>
+            <aside class="next-panel">
+              <p class="slot-label">NEXT</p>
+              <div id="queue" aria-label="다음 피스 5개"></div>
+            </aside>
+          </div>
+          <div class="transport">
+            <button id="play" class="primary" aria-pressed="false">▶ 재생</button>
+            <button id="step" class="secondary">한 수 진행</button>
+            <label>속도<select id="speed">
+              <option value="0.5">0.5 PPS</option>
+              <option value="1">1 PPS</option>
+              <option value="2">2 PPS</option>
+              <option value="3.5" selected>3.5 PPS</option>
+              <option value="6">6 PPS</option>
+              <option value="10">10 PPS</option>
+            </select></label>
+          </div>
+          <div class="stats">
+            <div><span>배치 피스</span><strong id="pieces">0</strong></div>
+            <div><span>클리어 라인</span><strong id="lines">0</strong></div>
+            <div><span>공격량</span><strong id="attack">0</strong></div>
+            <div><span>피스당 공격</span><strong id="app">0.00</strong></div>
+          </div>
+          <p class="mode-note">솔로 플레이 · Season 2 룰 (All-Spin Mini+ · B2B Surge Charging)</p>
+        </section>
+        <aside class="inspector">
+          <section class="panel">
+            <div class="panel-heading"><h2>다음 선택</h2><span class="tag">TOP 3</span></div>
+            <p class="description">후보를 선택하면 보드에서 위치를 확인할 수 있습니다.</p>
+            <div id="candidates" class="candidates"></div>
+            <div class="last-action"><span>마지막 착수</span><strong id="last-action">아직 배치하지 않았습니다</strong></div>
+          </section>
+          <section class="panel">
+            <div class="panel-heading"><h2>모델 성능</h2><span class="tag">5HAN</span></div>
+            <div class="accuracy">
+              <div><span>Validation top-1</span><strong id="validation">—</strong></div>
+              <div><span>Held-out test</span><strong id="test">—</strong></div>
+            </div>
+            <div id="curve" class="curve" aria-label="학습과 validation 정확도 곡선"></div>
+            <div class="legend"><span><i class="train-line"></i> 학습</span><span><i class="validation-line"></i> Validation</span></div>
+            <p id="training-status" class="description">실험 기록을 불러오는 중입니다.</p>
+          </section>
+        </aside>
+      </div>
+      <section class="experiments panel">
+        <div class="panel-heading"><h2>실험 비교</h2><span class="description">학습 기록 자동 갱신</span></div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>실험</th><th>모델</th><th>진행</th><th>Validation</th><th>Test</th><th>상태</th></tr></thead>
+            <tbody id="experiments"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <footer>TETR.IO Season 2 Exact Engine (All-Spin Mini+, B2B Surge Charging, Combo Blocking, Same 7-Bag)</footer>
+  </main>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

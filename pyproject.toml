@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tetris-style-rl"
-version = "0.3.0"
-description = "TETR.IO Season 2 1v1 playstyle-preserving reinforcement learning (KL-PPO / KL-GRPO)"
+version = "1.0.0"
+description = "TETR.IO Season 2 1v1 Playstyle-Preserving Reinforcement Learning (BC / BC + RL / RL Only)"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26,<3",
@@ -14,27 +15,32 @@ dependencies = [
     "scipy>=1.13,<2",
     "scikit-learn>=1.5,<2",
     "matplotlib>=3.9,<4",
+    "pillow>=10,<12",
 ]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
+numba = ["numba>=0.60,<1"]
 
 [tool.setuptools]
-packages = ["engine", "models", "parser", "web"]
+packages = ["engine", "models", "parser", "rl_algo", "rl_env", "rl_eval", "web"]
 py-modules = [
     "dataset",
     "baselines",
-    "audit_replays",
     "inference",
     "evaluate_rollout",
+    "finetune_bc_v4",
     "playback",
-    "web_server",
+    "run_v4_experiments",
     "split_protocol",
+    "v4_features",
+    "web_server",
 ]
 
 [tool.setuptools.package-data]
 web = ["*.html", "*.css", "*.js"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "--import-mode=importlib"

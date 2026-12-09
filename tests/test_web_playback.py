@@ -86,3 +86,34 @@ def test_archive_population_does_not_relabel_target_validation(tmp_path):
     row = Playground(tmp_path).experiments()[0]
     assert row['player'] == '5han' and row['training_population'] == 'archive_players'
     assert row['validation_top1'] == .4
+
+
+def test_1v1_battle_api_and_static_sound_asset(tmp_path):
+    playground = Playground(tmp_path)
+    server = LocalHTTPServer(('127.0.0.1', 0), handler_for(playground))
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    base = f'http://127.0.0.1:{server.server_port}'
+    def request(path, payload=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        with urllib.request.urlopen(urllib.request.Request(base + path, data=data, headers={'Content-Type': 'application/json'})) as response:
+            return response.read()
+    try:
+        assert b'TetrioSound' in request('/sound.js')
+        created = json.loads(request('/api/battles', {
+            'p1_checkpoint': 'heuristic_aggro',
+            'p2_checkpoint': 'heuristic_downstack',
+            'seed': 42,
+            'max_pieces': 6,
+            'p1_pps': 3.5,
+            'p2_pps': 3.5,
+        }))
+        bid = created['battle_id']
+        assert len(created['state']['players']) == 2
+        stepped = json.loads(request(f'/api/battles/{bid}/step', {}))
+        assert stepped['state']['last_event'] is not None
+        assert stepped['state']['players'][0]['pieces'] + stepped['state']['players'][1]['pieces'] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()
