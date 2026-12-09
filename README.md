@@ -1,7 +1,7 @@
 # 프로 플레이스타일 모방 강화학습 AI (TETR.IO 시즌 2 1대1 대전)
 
 - **팀 구성**: **1인 팀**
-- **최종 발표 보고서 (PPT)**: [`docs/5han_report/5han_style_report_presentation.pptx`](docs/5han_report/5han_style_report_presentation.pptx)
+- **최종 발표 보고서 (PPT · 35슬라이드 · GIF 및 정량 그래프 포함)**: [`docs/5han_report/5han_style_report_final.pptx`](docs/5han_report/5han_style_report_final.pptx)
 - **인터랙티브 보고서 (HTML · 18슬라이드 · GIF 내장)**: [`docs/5han_report/5han_style_report.html`](docs/5han_report/5han_style_report.html)
 - **학습된 모델 다운로드 (바로 실행 가능)**: [`release_models/`](#6-학습된-모델-다운로드-및-실행-방법) (`BC`, `BC + RL` 3-Seed, `RL Only` Rust 6-Ply + 네이티브 엔진 포함)
 
@@ -93,8 +93,8 @@
 - **RL Only 탐색 깊이·빔 폭 (`5-Ply` vs `6-Ply`)**: `G70 (5-Ply bw=24)`: 승률 97.1% · APP 0.947 → `Rust G150 (5-Ply bw=32)`: APP 0.974 → `Rust G150 (6-Ply bw=24)`: 승률 97.7% · APP 0.993 → **`Rust G170 (6-Ply bw=28)`**: 승률 **97.9%** · APP **0.997** · VS **402.9**.
 
 <p align="center">
-  <img src="results/v4_final/figures/pareto_xplus.png" alt="승률 vs 스타일 파레토 비교" width="49%">
-  <img src="results/v4_final/figures/safe_vs_crisis_kl.png" alt="Safe vs Crisis KL 선택성 비교" width="49%">
+  <img src="docs/5han_report/slide_assets/pareto_clean.png" alt="승률 vs 스타일 파레토 비교" width="49%">
+  <img src="docs/5han_report/slide_assets/kl_selectivity_clean.png" alt="Safe vs Crisis KL 선택성 비교" width="49%">
 </p>
 <p align="center">
   <img src="results/rust_alien_comparison/figures/rust_evolution_g1_to_g170.png" alt="RL Only Rust 5-6 Ply G1-G170 진화 곡선" width="88%">
@@ -178,7 +178,7 @@ python -m rl_eval.evaluate_rust_alien --help
 │   ├── v4_final/                 # BC + 5종 RL 3-Seed 공식 평가 JSON · 표 · 그래프
 │   └── rust_alien_comparison/    # RL Only (Rust 6-Ply) 비교 JSON · 진화 곡선 · 대전 GIF
 ├── docs/5han_report/
-│   ├── 5han_style_report_presentation.pptx  # 최종 제출 PPT 보고서
+│   ├── 5han_style_report_final.pptx         # 최종 제출 PPT 보고서 (35슬라이드 · GIF · 정량 그래프)
 │   ├── 5han_style_report.html               # 18슬라이드 HTML 보고서 (GIF 내장)
 │   └── slide_assets/                        # TETR.IO 스타일 애니메이션 GIF 및 비교 차트
 ├── finetune_bc_v4.py             # Stage 2 BC 학습 진입점
