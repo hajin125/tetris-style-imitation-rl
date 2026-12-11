@@ -20,6 +20,46 @@ from rl_env.fast_board import (
 from rl_env.tetrio_1v1 import HeuristicOpponent, PlayerState
 
 
+def select_battle_move(model, actor, other, rules, temperature=0.0):
+    import torch
+    from dataset import collate_tetris_batch, ENCODED_KEYS
+    from v4_features import collate_v4_batch
+
+    cands = actor.candidates
+    if isinstance(model, HeuristicOpponent):
+        best = model.select_action(cands, actor.pending_amount())
+        top = [(best, None)]
+        return best, top
+    if hasattr(model, 'select_action_from_player'):
+        best = model.select_action_from_player(actor, rules=rules)
+        top = [(best, 1.0)]
+        return best, top
+
+    use_v4 = getattr(model, 'feature_schema', 3) == 4
+    obs = actor.encode_obs(other, actor.next_time * 60.0, rules=rules)
+    if use_v4:
+        raw = collate_v4_batch([obs])
+    else:
+        slim = {k: obs[k] for k in ENCODED_KEYS if k in obs}
+        raw = collate_tetris_batch([slim])
+    device = next(model.parameters()).device
+    batch = {k: v.to(device) for k, v in raw.items()}
+    with torch.inference_mode():
+        out = model(**batch)
+        logits = out['logits'][0]
+        probs = out['probs'][0]
+    temp = temperature
+    if temp <= 1e-6:
+        chosen = int(logits.argmax().item())
+    else:
+        scaled = torch.softmax(logits / temp, dim=-1)
+        chosen = int(torch.multinomial(scaled, 1).item())
+    k3 = min(3, len(cands))
+    vals, idxs = probs.topk(k3)
+    top = [(int(i.item()), float(v.item())) for v, i in zip(vals.cpu(), idxs.cpu())]
+    return chosen, top
+
+
 _PIECE_NAMES = ('I', 'O', 'T', 'S', 'Z', 'J', 'L')
 
 
@@ -495,46 +535,10 @@ class Battle1v1Game:
         self.players[side].refresh_candidates(rules)
 
     def _select_move(self, side: int, rules: GameRules):
-        import torch
-        from dataset import collate_tetris_batch, ENCODED_KEYS
-        from v4_features import collate_v4_batch
-
-        actor = self.players[side]
-        other = self.players[1 - side]
-        model = self.models[side]
-        cands = actor.candidates
-        if isinstance(model, HeuristicOpponent):
-            best = model.select_action(cands, actor.pending_amount())
-            top = [(best, None)]
-            return best, top
-        if hasattr(model, 'select_action_from_player'):
-            best = model.select_action_from_player(actor, rules=rules)
-            top = [(best, 1.0)]
-            return best, top
-
-        use_v4 = getattr(model, 'feature_schema', 3) == 4
-        obs = actor.encode_obs(other, actor.next_time * 60.0, rules=rules)
-        if use_v4:
-            raw = collate_v4_batch([obs])
-        else:
-            slim = {k: obs[k] for k in ENCODED_KEYS if k in obs}
-            raw = collate_tetris_batch([slim])
-        device = next(model.parameters()).device
-        batch = {k: v.to(device) for k, v in raw.items()}
-        with torch.inference_mode():
-            out = model(**batch)
-            logits = out['logits'][0]
-            probs = out['probs'][0]
-        temp = self.temperatures[side]
-        if temp <= 1e-6:
-            chosen = int(logits.argmax().item())
-        else:
-            scaled = torch.softmax(logits / temp, dim=-1)
-            chosen = int(torch.multinomial(scaled, 1).item())
-        k3 = min(3, len(cands))
-        vals, idxs = probs.topk(k3)
-        top = [(int(i.item()), float(v.item())) for v, i in zip(vals.cpu(), idxs.cpu())]
-        return chosen, top
+        return select_battle_move(
+            self.models[side], self.players[side], self.players[1 - side],
+            rules, self.temperatures[side],
+        )
 
     def _update_color_grid(self, side: int, cand, tanked: int):
         grid = self.color_grids[side]

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>5han · 직접 대전</title>
+    <link rel="stylesheet" href="/play.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/play"
+        ><span class="brand-mark">5h</span><span>5han <b>PRACTICE</b></span></a
+      >
+      <nav aria-label="메인 메뉴">
+        <a href="/">AI 관전 · 분석</a
+        ><button id="settings-open" class="quiet">조작 설정</button
+        ><button id="sound" class="quiet" aria-pressed="true">소리 켜짐</button>
+      </nav>
+    </header>
+
+    <main>
+      <div class="heading">
+        <div>
+          <p class="eyebrow">PLAY AGAINST THE POLICY</p>
+          <h1>당신의 한 수, 5han의 한 수.</h1>
+        </div>
+        <span id="device" class="device">로컬 대전</span>
+      </div>
+      <div id="error" role="alert" hidden></div>
+      <div class="match-layout">
+        <aside class="setup">
+          <p class="eyebrow">OPPONENT</p>
+          <h2>대전 설정</h2>
+          <label for="model">AI 모델</label>
+          <select id="model">
+            <option>모델을 불러오는 중…</option>
+          </select>
+          <div class="speed-label">
+            <label for="ai-pps">AI 속도</label><span>pieces / second</span>
+          </div>
+          <div class="speed-input">
+            <input
+              id="ai-pps"
+              type="number"
+              min="0.25"
+              max="10"
+              step="0.25"
+              value="2"
+            /><span>PPS</span>
+          </div>
+          <p class="help">
+            경기 중에도 변경할 수 있습니다.<br />보드 아래에서 실제 속도를
+            확인하세요.
+          </p>
+          <button id="start" class="primary" disabled>
+            대전 시작 <span>↗</span>
+          </button>
+          <button id="pause" class="outline" disabled>일시정지</button>
+          <div class="setup-divider"></div>
+          <div class="section-title">
+            <h3>내 조작</h3>
+            <button id="keys-open" class="text-button">변경</button>
+          </div>
+          <dl id="key-help" class="key-help"></dl>
+          <div id="handling-summary" class="handling-summary"></div>
+          <p class="small-note">
+            7-bag · SRS+ · 홀드 · 가비지 상쇄<br />탭을 벗어나면 자동 일시정지
+          </p>
+        </aside>
+
+        <section class="arena" aria-label="사람 대 AI 경기">
+          <div class="match-bar">
+            <span id="match-status" role="status">READY</span
+            ><span id="clock">00:00</span><span>1 대 1</span>
+          </div>
+          <div class="fields">
+            <article class="player human">
+              <div class="player-name">
+                <div>
+                  <span class="eyebrow">PLAYER</span>
+                  <h2>YOU</h2>
+                </div>
+                <span class="side-tag">직접 플레이</span>
+              </div>
+              <div class="field-layout">
+                <aside class="hold-rail">
+                  <span class="rail-label">HOLD</span
+                  ><canvas
+                    id="human-hold"
+                    width="72"
+                    height="65"
+                    aria-label="내 홀드 블록"
+                  ></canvas>
+                  <div class="chain">
+                    <span>B2B</span><strong id="human-b2b">0</strong
+                    ><span>COMBO</span><strong id="human-combo">0</strong>
+                  </div>
+                  <div id="human-callout" class="callout"></div>
+                </aside>
+                <div class="board-wrap">
+                  <div class="garbage-track">
+                    <div id="human-garbage"></div>
+                  </div>
+                  <canvas
+                    id="human-board"
+                    class="board"
+                    width="300"
+                    height="660"
+                    aria-label="내 게임 보드"
+                  ></canvas
+                  ><span id="human-incoming" class="incoming" hidden></span>
+                </div>
+                <aside class="next-rail">
+                  <span class="rail-label">NEXT</span
+                  ><canvas
+                    id="human-next"
+                    width="72"
+                    height="290"
+                    aria-label="내 다음 블록 5개"
+                  ></canvas>
+                </aside>
+              </div>
+              <div class="stats">
+                <div><span>PPS</span><strong id="human-pps">0.00</strong></div>
+                <div><span>APM</span><strong id="human-apm">0</strong></div>
+                <div><span>LINES</span><strong id="human-lines">0</strong></div>
+                <div>
+                  <span>PIECES</span><strong id="human-pieces">0</strong>
+                </div>
+              </div>
+            </article>
+            <div class="versus">VS</div>
+            <article class="player ai">
+              <div class="player-name">
+                <div>
+                  <span class="eyebrow">OPPONENT</span>
+                  <h2>5han AI</h2>
+                </div>
+                <span class="side-tag" id="ai-model-name">BC + RL</span>
+              </div>
+              <div class="field-layout">
+                <aside class="hold-rail">
+                  <span class="rail-label">HOLD</span
+                  ><canvas
+                    id="ai-hold"
+                    width="72"
+                    height="65"
+                    aria-label="AI 홀드 블록"
+                  ></canvas>
+                  <div class="chain">
+                    <span>B2B</span><strong id="ai-b2b">0</strong
+                    ><span>COMBO</span><strong id="ai-combo">0</strong>
+                  </div>
+                  <div id="ai-callout" class="callout"></div>
+                </aside>
+                <div class="board-wrap">
+                  <div class="garbage-track"><div id="ai-garbage"></div></div>
+                  <canvas
+                    id="ai-board"
+                    class="board"
+                    width="300"
+                    height="660"
+                    aria-label="AI 게임 보드"
+                  ></canvas
+                  ><span id="ai-incoming" class="incoming" hidden></span>
+                </div>
+                <aside class="next-rail">
+                  <span class="rail-label">NEXT</span
+                  ><canvas
+                    id="ai-next"
+                    width="72"
+                    height="290"
+                    aria-label="AI 다음 블록 5개"
+                  ></canvas>
+                </aside>
+              </div>
+              <div class="stats">
+                <div>
+                  <span>PPS</span><strong id="ai-actual-pps">0.00</strong>
+                </div>
+                <div><span>APM</span><strong id="ai-apm">0</strong></div>
+                <div><span>LINES</span><strong id="ai-lines">0</strong></div>
+                <div><span>PIECES</span><strong id="ai-pieces">0</strong></div>
+              </div>
+            </article>
+          </div>
+          <div id="overlay" class="overlay">
+            <div>
+              <p id="overlay-kicker" class="eyebrow">YOUR TURN TO PLAY</p>
+              <h2 id="overlay-title">준비됐나요?</h2>
+              <p id="overlay-detail">왼쪽에서 모델과 속도를 선택하세요.</p>
+              <button id="overlay-action" class="primary" disabled>
+                대전 시작
+              </button>
+            </div>
+          </div>
+          <div class="arena-footer">
+            <span id="inference-status">같은 7-bag 시드로 시작합니다.</span
+            ><span id="pause-hint">ESC 일시정지</span>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <dialog id="settings">
+      <form id="settings-form">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">MAKE IT YOURS</p>
+            <h2>조작 설정</h2>
+          </div>
+          <button
+            type="button"
+            id="settings-close"
+            class="quiet"
+            aria-label="설정 닫기"
+          >
+            ✕
+          </button>
+        </div>
+        <p class="dialog-help">
+          키 버튼을 누른 뒤 원하는 키를 입력하세요. Esc로 취소합니다.
+        </p>
+        <div id="bindings" class="bindings"></div>
+        <div class="handling-fields">
+          <label
+            >DAS <span>길게 눌렀을 때 반복 시작까지</span>
+            <div class="unit-input">
+              <input
+                id="das"
+                type="number"
+                min="0"
+                max="500"
+                step="1"
+                required
+              /><b>ms</b>
+            </div></label
+          >
+          <label
+            >ARR <span>반복 이동 간격 · 0은 벽까지 즉시</span>
+            <div class="unit-input">
+              <input
+                id="arr"
+                type="number"
+                min="0"
+                max="100"
+                step="1"
+                required
+              /><b>ms</b>
+            </div></label
+          >
+          <label
+            >소프트드롭 배율 <span>낙하 가속 · 1~40배</span>
+            <div class="unit-input">
+              <input
+                id="sdf"
+                type="number"
+                min="1"
+                max="40"
+                step="1"
+                required
+              /><b>×</b>
+            </div></label
+          >
+        </div>
+        <label class="checkbox"
+          ><input type="checkbox" id="instant-drop" />소프트드롭을 즉시 바닥까지
+          내리기 (∞)</label
+        >
+        <p id="binding-message" class="binding-message" role="status"></p>
+        <div class="dialog-footer">
+          <button type="button" id="reset-settings" class="quiet">
+            기본값 복원</button
+          ><button type="submit" class="primary">설정 저장</button>
+        </div>
+        <p class="small-note">
+          설정은 이 브라우저에 저장됩니다. 경기 중에는 저장 후 재개하세요.
+        </p>
+      </form>
+    </dialog>
+    <script type="module" src="/play.js"></script>
+  </body>
+</html>

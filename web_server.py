@@ -14,6 +14,7 @@ from inference import load_model
 from playback import Battle1v1Game, SoloGame
 from rl_env.fast_board import SEASON2_LEAGUE_RULES
 from rl_env.tetrio_1v1 import HeuristicOpponent
+from web.human_match import HumanMatch
 
 ROOT = Path(__file__).resolve().parent
 
@@ -35,6 +36,7 @@ class Playground:
         self.lock = threading.RLock()
         self.games = OrderedDict()
         self.battles = OrderedDict()
+        self.human_matches = OrderedDict()
         self.loaded = OrderedDict()
         self.json_cache = {}
 
@@ -373,6 +375,31 @@ class Playground:
             self.battles.move_to_end(battle_id)
             return self.battles[battle_id].step()
 
+    def start_human_match(self, options):
+        with self.lock:
+            model, label = self._load_checkpoint(options.get('checkpoint', 'release_models/bc_rl_5han_seed42.pt'))
+            match = HumanMatch(model, label, seed=options.get('seed', 42),
+                               ai_pps=options.get('ai_pps', 2), handling=options.get('handling'))
+            match_id = uuid4().hex
+            self.human_matches[match_id] = match
+            while len(self.human_matches) > 4:
+                _, previous = self.human_matches.popitem(last=False)
+                previous.close()
+            return {'match_id': match_id, 'model': label, 'state': match.snapshot()}
+
+    def update_human_match(self, match_id, options):
+        with self.lock:
+            if match_id not in self.human_matches:
+                raise KeyError('경기가 만료되었습니다. 새 경기를 시작해 주세요.')
+            match = self.human_matches[match_id]
+            self.human_matches.move_to_end(match_id)
+        if options.get('close') is True:
+            match.close()
+            with self.lock:
+                self.human_matches.pop(match_id, None)
+            return {'closed': True}
+        return {'state': match.update(options)}
+
 
 def handler_for(playground):
     class Handler(BaseHTTPRequestHandler):
@@ -390,10 +417,13 @@ def handler_for(playground):
             if path == '/api/models':
                 with playground.lock:
                     self.send(200, {'models': playground.experiments(), 'device': playground.device})
-            elif path in {'/', '/app.js', '/sound.js', '/style.css'}:
-                filename = 'index.html' if path == '/' else path[1:]
+            elif path in {'/', '/app.js', '/sound.js', '/style.css', '/play', '/play/', '/play.js', '/play.css'}:
+                filename = 'play.html' if path in {'/play', '/play/'} else 'index.html' if path == '/' else path[1:]
                 content_type = {
                     'index.html': 'text/html',
+                    'play.html': 'text/html',
+                    'play.js': 'text/javascript',
+                    'play.css': 'text/css',
                     'app.js': 'text/javascript',
                     'sound.js': 'text/javascript',
                     'style.css': 'text/css',
@@ -411,7 +441,11 @@ def handler_for(playground):
                 if not isinstance(body, dict):
                     raise ValueError('Request body must be an object')
                 path = urlparse(self.path).path
-                if path == '/api/games':
+                if path == '/api/human-matches':
+                    self.send(200, playground.start_human_match(body))
+                elif path.startswith('/api/human-matches/') and path.endswith('/tick'):
+                    self.send(200, playground.update_human_match(path.split('/')[3], body))
+                elif path == '/api/games':
                     self.send(200, playground.start(body))
                 elif path.startswith('/api/games/') and path.endswith('/step'):
                     self.send(200, {'state': playground.step(path.split('/')[3])})
@@ -429,6 +463,8 @@ def handler_for(playground):
                 self.send(500, {'error': f'Playback failed: {exc}'})
 
         def log_message(self, format, *args):
+            if self.path.startswith('/api/human-matches/') and self.path.endswith('/tick') and len(args) > 1 and str(args[1]) == '200':
+                return
             print(f'{self.address_string()} {format % args}', flush=True)
     return Handler
 
