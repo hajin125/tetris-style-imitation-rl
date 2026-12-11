@@ -7,6 +7,7 @@
   --muted: #8496a9;
   --mint: #80edc3;
   --amber: #f4bc72;
+  /* Preserve block size; the 20-row canvas is two cells shorter than before. */
   --board-width: min(
     calc((100dvh - 214px) / 2.2),
     calc((100vw - 120px) / 3.6),
@@ -320,10 +321,11 @@ select {
   display: block;
   width: 100%;
   height: auto;
+  aspect-ratio: 1 / 2;
 }
 .garbage-track {
   position: absolute;
-  top: 9.1%;
+  top: 0;
   bottom: 0;
   left: -5px;
   width: 3px;

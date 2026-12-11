@@ -410,27 +410,32 @@ function drawBlock(ctx, x, y, size, color, ghost = false) {
   ctx.fillRect(x + 2, y + size - 4, size - 4, 2);
 }
 
+// The engine keeps 40 rows, but only rows 0..19 belong to the visible field.
+const VISIBLE_ROWS = 20;
+const CELL_SIZE = 30;
+const BOARD_WIDTH = 10 * CELL_SIZE;
+const BOARD_HEIGHT = VISIBLE_ROWS * CELL_SIZE;
 const boardLayers = new Map();
 function drawBoard(side, player) {
   const canvas = $(`${side}-board`);
-  if (canvas.width !== 600) {
-    canvas.width = 600;
-    canvas.height = 1320;
+  if (canvas.width !== BOARD_WIDTH * 2 || canvas.height !== BOARD_HEIGHT * 2) {
+    canvas.width = BOARD_WIDTH * 2;
+    canvas.height = BOARD_HEIGHT * 2;
   }
   const ctx = canvas.getContext("2d");
   ctx.setTransform(2, 0, 0, 2, 0, 0);
-  const cell = 30;
+  const cell = CELL_SIZE;
   let layer = boardLayers.get(side);
   if (!layer) {
     const image = document.createElement("canvas");
-    image.width = 600;
-    image.height = 1320;
+    image.width = BOARD_WIDTH * 2;
+    image.height = BOARD_HEIGHT * 2;
     layer = { image, key: null };
     boardLayers.set(side, layer);
   }
   const key = player
     ? player.board
-        .slice(0, 22)
+        .slice(0, VISIBLE_ROWS)
         .map((row) => row.join(""))
         .join("")
     : "";
@@ -439,46 +444,49 @@ function drawBoard(side, player) {
     const bg = layer.image.getContext("2d");
     bg.setTransform(2, 0, 0, 2, 0, 0);
     bg.fillStyle = "#090f18";
-    bg.fillRect(0, 0, 300, 660);
+    bg.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
     bg.fillStyle = "#141f2c";
-    for (let y = 2; y < 22; y++) {
+    for (let y = 0; y < VISIBLE_ROWS; y++) {
       for (let x = 0; x < 10; x++)
         bg.fillRect(x * cell + 14, y * cell + 14, 1.5, 1.5);
     }
     if (player)
-      for (let y = 0; y < 22; y++) {
+      for (let y = 0; y < VISIBLE_ROWS; y++) {
         for (let x = 0; x < 10; x++) {
           const id = player.board[y][x];
           if (id)
-            drawBlock(bg, x * cell, (21 - y) * cell, cell, COLORS[id - 1]);
+            drawBlock(
+              bg,
+              x * cell,
+              (VISIBLE_ROWS - 1 - y) * cell,
+              cell,
+              COLORS[id - 1],
+            );
         }
       }
   }
-  ctx.drawImage(layer.image, 0, 0, 300, 660);
+  ctx.drawImage(layer.image, 0, 0, BOARD_WIDTH, BOARD_HEIGHT);
   if (player) {
     if (side === "human") {
       for (const [x, y] of player.ghost)
         drawBlock(
           ctx,
           x * cell,
-          (21 - y) * cell,
+          (VISIBLE_ROWS - 1 - y) * cell,
           cell,
           COLORS[player.piece],
           true,
         );
       for (const [x, y] of player.active)
-        drawBlock(ctx, x * cell, (21 - y) * cell, cell, COLORS[player.piece]);
+        drawBlock(
+          ctx,
+          x * cell,
+          (VISIBLE_ROWS - 1 - y) * cell,
+          cell,
+          COLORS[player.piece],
+        );
     }
   }
-  ctx.fillStyle = "#080e1666";
-  ctx.fillRect(0, 0, 300, 60);
-  ctx.setLineDash([4, 5]);
-  ctx.strokeStyle = "#344254";
-  ctx.beginPath();
-  ctx.moveTo(0, 60);
-  ctx.lineTo(300, 60);
-  ctx.stroke();
-  ctx.setLineDash([]);
 }
 
 function drawPreview(ctx, piece, top, faded = false) {
