@@ -7,7 +7,8 @@ import math
 import threading
 import time
 
-from engine.pieces import PieceType, TETROMINO_BLOCKS
+from engine.pieces import PieceType, TETROMINO_BLOCKS, SPAWN_COORDS
+from engine.srs_plus import get_kick_table
 from engine.simulator import ReplaySimulator
 from playback import select_battle_move
 from rl_env.fast_board import FastBoard, SEASON2_LEAGUE_RULES
@@ -16,6 +17,16 @@ from rl_env.tetrio_1v1 import PlayerState
 
 INPUTS = {'moveLeft', 'moveRight', 'softDrop', 'hardDrop', 'rotateCW', 'rotateCCW', 'rotate180', 'hold'}
 AI_WORKERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix='arena-ai')
+
+
+def input_rules():
+    """Share the engine's shapes and kicks with the browser input predictor."""
+    return {
+        'blocks': [[TETROMINO_BLOCKS[PieceType(p)][r] for r in range(4)] for p in range(7)],
+        'spawns': [SPAWN_COORDS[PieceType(p)] for p in range(7)],
+        'kicks': [[[get_kick_table(PieceType(p), r, t) for t in range(4)]
+                   for r in range(4)] for p in range(7)],
+    }
 
 
 def bounded_number(value, name, low, high):
@@ -110,6 +121,15 @@ class LivePlayer(ReplaySimulator):
             'pps': self.pieces / max(seconds, 1),
             'apm': self.total_attack * 60 / max(seconds, 1),
             'topped_out': self.topped_out, 'event': self.last_event,
+            'motion': {
+                'x': self.active_x, 'y': self.active_y, 'rot': self.active_rot,
+                'gravity': self.gravity, 'locking': self.locking,
+                'lockresets': self.lockresets, 'rotresets': self.rotresets,
+                'total_rotations': self.total_rotations, 'lowest_y': self.lowest_y,
+                'keys': list(self.keys), 'shifts': copy.deepcopy(self.shifts),
+                'last_shift': self.last_shift, 'last_clear': self.last_was_clear,
+                'queue': [int(p) for p in self.bag.peek_next(14)],
+            },
         }
 
 
@@ -143,6 +163,7 @@ class HumanMatch:
         self.next_ai_time = 1 / self.ai_pps
         self.future = None
         self.closed = False
+        self.stream_owner = None
 
     def close(self):
         with self.lock:
@@ -255,15 +276,7 @@ class HumanMatch:
             if seq <= self.last_seq:
                 return self.snapshot()
             self.last_seq = seq
-            now = self.clock()
-            elapsed = max(0, now - self.last_wall_time)
-            self.last_wall_time = now
-            if elapsed > 1 and not self.paused and not self.game_over:
-                self.paused = True
-                self.pause_reason = '연결이 잠시 끊겨 일시정지했습니다.'
-                self.players[0].release_keys()
-            if not self.paused and not self.game_over:
-                self._advance(elapsed)
+            self._advance_clock()
             if handling:
                 self.handling = handling
                 self.players[0].release_keys()
@@ -288,8 +301,36 @@ class HumanMatch:
                 self._schedule_ai()
             return self.snapshot()
 
+    def _advance_clock(self):
+        now = self.clock()
+        elapsed = max(0, now - self.last_wall_time)
+        self.last_wall_time = now
+        if elapsed > 1 and not self.paused and not self.game_over:
+            self.paused = True
+            self.pause_reason = '연결이 잠시 끊겨 일시정지했습니다.'
+            self.players[0].release_keys()
+        if not self.paused and not self.game_over:
+            self._advance(elapsed)
+
+    def tick(self):
+        """Advance independently of incoming inputs; leave their sequence intact."""
+        with self.lock:
+            if self.closed:
+                raise KeyError('경기가 종료되었습니다.')
+            self._advance_clock()
+            return self.snapshot()
+
+    def disconnect(self, owner):
+        with self.lock:
+            if self.stream_owner is owner:
+                self.stream_owner = None
+                self.paused = True
+                self.players[0].release_keys()
+                self.last_wall_time = self.clock()
+
     def snapshot(self):
         return {
+            'ack': self.last_seq,
             'seconds': self.seconds, 'paused': self.paused, 'game_over': self.game_over,
             'winner': self.winner, 'ai_pps': self.ai_pps, 'handling': dict(self.handling),
             'players': [p.snapshot(self.seconds) for p in self.players],

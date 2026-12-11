@@ -16,6 +16,7 @@ dependencies = [
     "scikit-learn>=1.5,<2",
     "matplotlib>=3.9,<4",
     "pillow>=10,<12",
+    "wsproto>=1.2,<2",
 ]
 
 [project.optional-dependencies]
@@ -38,7 +39,7 @@ py-modules = [
 ]
 
 [tool.setuptools.package-data]
-web = ["*.html", "*.css", "*.js"]
+web = ["*.html", "*.css", "*.js", "*.mjs"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

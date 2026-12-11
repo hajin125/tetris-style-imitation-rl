@@ -14,7 +14,8 @@ from inference import load_model
 from playback import Battle1v1Game, SoloGame
 from rl_env.fast_board import SEASON2_LEAGUE_RULES
 from rl_env.tetrio_1v1 import HeuristicOpponent
-from web.human_match import HumanMatch
+from web.human_match import HumanMatch, input_rules
+from web.arena_socket import serve_arena_socket
 
 ROOT = Path(__file__).resolve().parent
 
@@ -385,7 +386,7 @@ class Playground:
             while len(self.human_matches) > 4:
                 _, previous = self.human_matches.popitem(last=False)
                 previous.close()
-            return {'match_id': match_id, 'model': label, 'state': match.snapshot()}
+            return {'match_id': match_id, 'model': label, 'state': match.snapshot(), 'input_rules': input_rules()}
 
     def update_human_match(self, match_id, options):
         with self.lock:
@@ -414,16 +415,26 @@ def handler_for(playground):
 
         def do_GET(self):
             path = urlparse(self.path).path
-            if path == '/api/models':
+            if path.startswith('/api/human-matches/') and path.endswith('/stream'):
+                with playground.lock:
+                    match = playground.human_matches.get(path.split('/')[3])
+                if match is None:
+                    self.send(404, {'error': 'Match expired'})
+                elif self.headers.get('Upgrade', '').lower() != 'websocket':
+                    self.send(426, {'error': 'WebSocket required'})
+                else:
+                    serve_arena_socket(self, match)
+            elif path == '/api/models':
                 with playground.lock:
                     self.send(200, {'models': playground.experiments(), 'device': playground.device})
-            elif path in {'/', '/app.js', '/sound.js', '/style.css', '/play', '/play/', '/play.js', '/play.css'}:
+            elif path in {'/', '/app.js', '/sound.js', '/style.css', '/play', '/play/', '/play.js', '/play.css', '/arena_input.mjs'}:
                 filename = 'play.html' if path in {'/play', '/play/'} else 'index.html' if path == '/' else path[1:]
                 content_type = {
                     'index.html': 'text/html',
                     'play.html': 'text/html',
                     'play.js': 'text/javascript',
                     'play.css': 'text/css',
+                    'arena_input.mjs': 'text/javascript',
                     'app.js': 'text/javascript',
                     'sound.js': 'text/javascript',
                     'style.css': 'text/css',

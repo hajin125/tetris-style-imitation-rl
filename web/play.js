@@ -1,4 +1,5 @@
 import { sound } from "/sound.js";
+import { InputPrediction } from "/arena_input.mjs";
 
 const $ = (id) => document.getElementById(id);
 const DEFAULTS = {
@@ -124,11 +125,20 @@ let state = null;
 let seq = 0;
 let queue = [];
 let control = {};
-let pendingRequest = null;
-let inFlight = false;
+let socket = null;
+let predictor = null;
+let inputRules = null;
+let lastPacket = 0;
+let lastSend = 0;
+let roundTrip = 0;
+let dirty = true;
+let lastHud = 0;
+let inputPaintAt = null;
+let inputPaintMs = 0;
+let lastFrame = 0;
+let frameMs = 16.67;
 let starting = false;
 let disconnected = false;
-let retryAt = 0;
 let countdown = null;
 let gameGeneration = 0;
 let focused = true;
@@ -168,25 +178,6 @@ function saveSettings() {
 }
 
 function renderKeyHelp() {
-  $("key-help").replaceChildren();
-  for (const key of [
-    "moveLeft",
-    "moveRight",
-    "rotateCW",
-    "rotateCCW",
-    "rotate180",
-    "softDrop",
-    "hardDrop",
-    "hold",
-  ]) {
-    const dt = document.createElement("dt");
-    const dd = document.createElement("dd");
-    const kbd = document.createElement("kbd");
-    dt.textContent = LABELS[key];
-    kbd.textContent = keyName(settings.keys[key]);
-    dd.append(kbd);
-    $("key-help").append(dt, dd);
-  }
   const h = settings.handling;
   $("handling-summary").textContent =
     `DAS ${h.das_ms} ms · ARR ${h.arr_ms} ms · SDF ${h.sdf === 41 ? "∞" : h.sdf + "×"}`;
@@ -222,6 +213,7 @@ function pauseGame() {
   if (matchId && !state?.game_over) control.paused = true;
   countdown = null;
   renderOverlay();
+  pump();
 }
 
 function resumeGame() {
@@ -229,12 +221,10 @@ function resumeGame() {
   releaseKeys();
   control.paused = true;
   countdown = performance.now() + 3000;
-  if ($("human-board").getBoundingClientRect().bottom > window.innerHeight - 70) {
-    document.querySelector(".arena").scrollIntoView({ block: "start" });
-  }
   focused = true;
   sound.unlock();
   renderOverlay();
+  pump();
 }
 
 async function newGame() {
@@ -242,12 +232,15 @@ async function newGame() {
   starting = true;
   const generation = ++gameGeneration;
   const previous = matchId;
+  const previousSocket = socket;
+  socket = null;
+  previousSocket?.close();
   matchId = null;
   releaseKeys();
   queue = [];
   control = {};
   countdown = null;
-  pendingRequest = null;
+  predictor = null;
   seq = 0;
   lastEvents.fill(0);
   state = null;
@@ -275,13 +268,21 @@ async function newGame() {
     if (generation !== gameGeneration) return;
     matchId = data.match_id;
     state = data.state;
+    inputRules = data.input_rules;
+    predictor = new InputPrediction(
+      inputRules,
+      state.players[0],
+      settings.handling,
+      performance.now(),
+    );
+    await connectStream(matchId);
     $("ai-model-name").textContent =
       $("model").selectedOptions[0]?.textContent || "AI";
     starting = false;
     $("start").textContent = "새 경기";
     $("pause").disabled = false;
     if (focused && !document.hidden && !$("settings").open) resumeGame();
-    renderState();
+    dirty = true;
   } catch (error) {
     showError(`경기를 시작할 수 없습니다. ${error.message}`);
     starting = false;
@@ -291,43 +292,102 @@ async function newGame() {
   }
 }
 
-async function pump() {
-  if (!matchId || starting || inFlight || performance.now() < retryAt) return;
-  if (
-    !pendingRequest &&
-    !queue.length &&
-    !Object.keys(control).length &&
-    (state?.paused || state?.game_over)
-  )
+function connectStream(id) {
+  return new Promise((resolve, reject) => {
+    const connection = new WebSocket(
+      `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/human-matches/${id}/stream`,
+    );
+    socket = connection;
+    let ready = false;
+    const timeout = setTimeout(() => {
+      connection.close();
+      reject(new Error("실시간 연결 시간 초과"));
+    }, 5000);
+    connection.onmessage = (event) => {
+      if (socket !== connection || id !== matchId) return;
+      const data = JSON.parse(event.data);
+      if (data.error) {
+        showError(data.error);
+        return;
+      }
+      if (!data.state) return;
+      const now = performance.now();
+      lastPacket = now;
+      if (Number.isFinite(data.echo)) roundTrip = now - data.echo;
+      state = data.state;
+      if (!ready) predictor.pending = [];
+      predictor.reconcile(
+        state.players[0],
+        state.handling,
+        state.ack,
+        now,
+        state.paused || state.game_over ? 0 : roundTrip / 2,
+      );
+      dirty = true;
+      if (state.pause_reason) showError(state.pause_reason);
+      if (state.error) showError(state.error);
+      if (!ready) {
+        ready = true;
+        clearTimeout(timeout);
+        disconnected = false;
+        // Any keys from the previous connection were released on the server.
+        queue = [];
+        pressed.clear();
+        control = { paused: true };
+        pump();
+        resolve();
+      }
+    };
+    connection.onclose = () => {
+      clearTimeout(timeout);
+      if (socket !== connection || id !== matchId) return;
+      socket = null;
+      disconnected = true;
+      pauseGame();
+      if (!ready) {
+        reject(new Error("실시간 연결 실패"));
+        return;
+      }
+      showError("연결이 끊겨 일시정지했습니다. 연결을 복구하고 있습니다.");
+      setTimeout(() => {
+        if (id !== matchId || socket) return;
+        connectStream(id)
+          .then(() => {
+            showError("연결이 복구되었습니다. 계속하기를 눌러 재개하세요.");
+          })
+          .catch(() =>
+            showError("연결을 복구하지 못했습니다. 새 경기를 시작해 주세요."),
+          );
+      }, 500);
+    };
+    connection.onerror = () => {};
+  });
+}
+
+function pump() {
+  if (!matchId || socket?.readyState !== WebSocket.OPEN) return;
+  const now = performance.now();
+  if (!queue.length && !Object.keys(control).length && now - lastSend < 500)
     return;
-  const id = matchId;
-  if (!pendingRequest) {
-    pendingRequest = { seq: seq++, events: queue.splice(0, 64), ...control };
-    control = {};
-  }
-  inFlight = true;
-  try {
-    const data = await api(`/api/human-matches/${id}/tick`, pendingRequest);
-    if (id !== matchId) return;
-    pendingRequest = null;
-    state = data.state;
-    if (disconnected) {
-      disconnected = false;
-      control.paused = true;
-      showError("연결이 복구되었습니다. 계속하기를 눌러 재개하세요.");
-    }
-    if (state.pause_reason) showError(state.pause_reason);
-    if (state.error) showError(state.error);
-    renderState();
-  } catch (error) {
-    if (id !== matchId) return;
-    disconnected = true;
-    pauseGame();
-    retryAt = performance.now() + 750;
-    showError(`연결을 확인하고 있습니다. ${error.message}`);
-  } finally {
-    inFlight = false;
-  }
+  if (socket.bufferedAmount > 16384) return;
+  const body = {
+    seq: seq++,
+    events: queue.splice(0, 64),
+    ...control,
+    client_time: now,
+  };
+  control = {};
+  lastSend = now;
+  socket.send(JSON.stringify(body));
+}
+
+function input(event) {
+  const now = performance.now();
+  predictor?.input(event, seq, now);
+  queue.push(event);
+  if (event.type === "keydown") inputPaintAt = now;
+  dirty = true;
+  pump();
 }
 
 function drawBlock(ctx, x, y, size, color, ghost = false) {
@@ -350,24 +410,52 @@ function drawBlock(ctx, x, y, size, color, ghost = false) {
   ctx.fillRect(x + 2, y + size - 4, size - 4, 2);
 }
 
+const boardLayers = new Map();
 function drawBoard(side, player) {
   const canvas = $(`${side}-board`);
-  const ctx = canvas.getContext("2d");
-  const cell = 30;
-  ctx.fillStyle = "#090f18";
-  ctx.fillRect(0, 0, 300, 660);
-  ctx.fillStyle = "#141f2c";
-  for (let y = 2; y < 22; y++) {
-    for (let x = 0; x < 10; x++)
-      ctx.fillRect(x * cell + 14, y * cell + 14, 1.5, 1.5);
+  if (canvas.width !== 600) {
+    canvas.width = 600;
+    canvas.height = 1320;
   }
-  if (player) {
-    for (let y = 0; y < 22; y++) {
-      for (let x = 0; x < 10; x++) {
-        const id = player.board[y][x];
-        if (id) drawBlock(ctx, x * cell, (21 - y) * cell, cell, COLORS[id - 1]);
-      }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(2, 0, 0, 2, 0, 0);
+  const cell = 30;
+  let layer = boardLayers.get(side);
+  if (!layer) {
+    const image = document.createElement("canvas");
+    image.width = 600;
+    image.height = 1320;
+    layer = { image, key: null };
+    boardLayers.set(side, layer);
+  }
+  const key = player
+    ? player.board
+        .slice(0, 22)
+        .map((row) => row.join(""))
+        .join("")
+    : "";
+  if (layer.key !== key) {
+    layer.key = key;
+    const bg = layer.image.getContext("2d");
+    bg.setTransform(2, 0, 0, 2, 0, 0);
+    bg.fillStyle = "#090f18";
+    bg.fillRect(0, 0, 300, 660);
+    bg.fillStyle = "#141f2c";
+    for (let y = 2; y < 22; y++) {
+      for (let x = 0; x < 10; x++)
+        bg.fillRect(x * cell + 14, y * cell + 14, 1.5, 1.5);
     }
+    if (player)
+      for (let y = 0; y < 22; y++) {
+        for (let x = 0; x < 10; x++) {
+          const id = player.board[y][x];
+          if (id)
+            drawBlock(bg, x * cell, (21 - y) * cell, cell, COLORS[id - 1]);
+        }
+      }
+  }
+  ctx.drawImage(layer.image, 0, 0, 300, 660);
+  if (player) {
     if (side === "human") {
       for (const [x, y] of player.ghost)
         drawBlock(
@@ -400,8 +488,8 @@ function drawPreview(ctx, piece, top, faded = false) {
   const maxX = Math.max(...cells.map((c) => c[0]));
   const minY = Math.min(...cells.map((c) => c[1]));
   const maxY = Math.max(...cells.map((c) => c[1]));
-  const size = 15;
-  const left = (72 - (maxX - minX + 1) * size) / 2;
+  const size = 30;
+  const left = (144 - (maxX - minX + 1) * size) / 2;
   ctx.globalAlpha = faded ? 0.35 : 1;
   for (const [x, y] of cells)
     drawBlock(
@@ -414,14 +502,20 @@ function drawPreview(ctx, piece, top, faded = false) {
   ctx.globalAlpha = 1;
 }
 
-function renderPlayer(side, player, index) {
-  drawBoard(side, player);
+const previewKeys = new Map();
+function renderPreviews(side, player) {
+  const key = `${player.hold}/${player.can_hold}/${player.next.join(",")}`;
+  if (previewKeys.get(side) === key) return;
+  previewKeys.set(side, key);
   const hold = $(`${side}-hold`).getContext("2d");
-  hold.clearRect(0, 0, 72, 65);
+  hold.clearRect(0, 0, 144, 100);
   drawPreview(hold, player.hold, 10, !player.can_hold);
   const next = $(`${side}-next`).getContext("2d");
-  next.clearRect(0, 0, 72, 290);
-  player.next.forEach((piece, i) => drawPreview(next, piece, 8 + i * 55));
+  next.clearRect(0, 0, 144, 440);
+  player.next.forEach((piece, i) => drawPreview(next, piece, 8 + i * 84));
+}
+
+function renderPlayer(side, player, index) {
   $(`${side}-b2b`).textContent = player.b2b;
   $(`${side}-combo`).textContent = Math.max(0, player.combo);
   $(`${side}-lines`).textContent = player.lines;
@@ -465,16 +559,15 @@ function renderState() {
 
 function renderOverlay() {
   const overlay = $("overlay");
-  const requestedPause =
-    control.paused === true || pendingRequest?.paused === true;
+  const requestedPause = control.paused === true;
   overlay.hidden = Boolean(
     state &&
-    !state.paused &&
-    !requestedPause &&
-    !state.game_over &&
-    !disconnected &&
-    !starting &&
-    countdown === null,
+      !state.paused &&
+      !requestedPause &&
+      !state.game_over &&
+      !disconnected &&
+      !starting &&
+      countdown === null,
   );
   $("match-status").textContent = starting
     ? "LOADING"
@@ -488,7 +581,7 @@ function renderOverlay() {
             ? "PAUSED"
             : "READY";
   let title = "준비됐나요?";
-  let detail = "왼쪽에서 모델과 속도를 선택하세요.";
+  let detail = "상단에서 모델과 속도를 선택하세요.";
   let action = "대전 시작";
   if (starting) {
     title = "모델을 불러오는 중";
@@ -637,7 +730,7 @@ document.addEventListener("keydown", (event) => {
   )
     return;
   pressed.set(event.code, action);
-  queue.push({ key: action, type: "keydown" });
+  input({ key: action, type: "keydown" });
   if (action === "hold") sound.playHold(-0.45);
 });
 
@@ -646,7 +739,7 @@ document.addEventListener("keyup", (event) => {
   if (!action) return;
   event.preventDefault();
   pressed.delete(event.code);
-  queue.push({ key: action, type: "keyup" });
+  input({ key: action, type: "keyup" });
 });
 window.addEventListener("blur", () => {
   focused = false;
@@ -669,6 +762,15 @@ window.addEventListener("pagehide", () => {
 });
 
 $("start").onclick = newGame;
+$("fullscreen").onclick = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch {
+    showError("브라우저의 전체화면 단축키(F11)를 사용해 주세요.");
+  }
+  $("fullscreen").blur();
+};
 $("overlay-action").onclick = () =>
   !state || state.game_over || state.error ? newGame() : resumeGame();
 $("pause").onclick = () =>
@@ -689,13 +791,14 @@ $("ai-pps").oninput = () => {
   settings.ai_pps = $("ai-pps").valueAsNumber;
   control.ai_pps = settings.ai_pps;
   saveSettings();
+  pump();
 };
 $("ai-pps").onchange = () => $("ai-pps").blur();
 $("settings-open").onclick = openSettings;
-$("keys-open").onclick = openSettings;
 $("settings-close").onclick = () => {
   binding = null;
   $("settings").close();
+  pump();
 };
 $("settings").addEventListener("cancel", () => {
   binding = null;
@@ -736,11 +839,48 @@ $("sound").onclick = () => {
 };
 
 function animate(now) {
+  if (lastFrame && now - lastFrame < 100)
+    frameMs = frameMs * 0.95 + (now - lastFrame) * 0.05;
+  lastFrame = now;
+  const active =
+    state &&
+    !state.paused &&
+    !state.game_over &&
+    !disconnected &&
+    countdown === null &&
+    control.paused !== true;
+  if (active && now - lastPacket > 750) {
+    disconnected = true;
+    pauseGame();
+    socket?.close();
+  }
+  if (active) predictor?.advance(now);
+  if (state && (dirty || active)) {
+    const human = predictor?.view() || state.players[0];
+    drawBoard("human", human);
+    renderPreviews("human", human);
+    if (dirty) {
+      drawBoard("ai", state.players[1]);
+      renderPreviews("ai", state.players[1]);
+    }
+    if (inputPaintAt !== null) {
+      inputPaintMs = Math.max(0, performance.now() - inputPaintAt);
+      inputPaintAt = null;
+    }
+    if (dirty && (now - lastHud > 100 || !active)) {
+      renderState();
+      lastHud = now;
+      $("performance").textContent =
+        `${Math.round(1000 / frameMs)} FPS · 왕복 ${roundTrip.toFixed(0)} ms · 입력→그리기 ${inputPaintMs.toFixed(1)} ms`;
+    }
+    dirty = false;
+  }
   if (countdown !== null) {
     if (now >= countdown) {
       countdown = null;
       control.paused = false;
       showError("");
+      pump();
     }
     renderOverlay();
   }
@@ -750,7 +890,7 @@ renderKeyHelp();
 updateSound();
 drawBoard("human");
 drawBoard("ai");
-setInterval(pump, 16);
+setInterval(pump, 250); // Heartbeat only; keyboard events send immediately.
 requestAnimationFrame(animate);
 try {
   const data = await api("/api/models");
