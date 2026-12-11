@@ -14,7 +14,7 @@ from inference import load_model
 from playback import Battle1v1Game, SoloGame
 from rl_env.fast_board import SEASON2_LEAGUE_RULES
 from rl_env.tetrio_1v1 import HeuristicOpponent
-from web.human_match import HumanMatch, input_rules
+from web.human_match import HumanMatch, input_rules, opening_preview
 from web.arena_socket import serve_arena_socket
 
 ROOT = Path(__file__).resolve().parent
@@ -427,7 +427,7 @@ def handler_for(playground):
             elif path == '/api/models':
                 with playground.lock:
                     self.send(200, {'models': playground.experiments(), 'device': playground.device})
-            elif path in {'/', '/app.js', '/sound.js', '/style.css', '/play', '/play/', '/play.js', '/play.css', '/arena_input.mjs'}:
+            elif path in {'/', '/app.js', '/sound.js', '/style.css', '/play', '/play/', '/play.js', '/play.css', '/arena_input.mjs', '/arena_visuals.mjs', '/arena_audio.mjs', '/arena_audio_worker.mjs'}:
                 filename = 'play.html' if path in {'/play', '/play/'} else 'index.html' if path == '/' else path[1:]
                 content_type = {
                     'index.html': 'text/html',
@@ -435,6 +435,9 @@ def handler_for(playground):
                     'play.js': 'text/javascript',
                     'play.css': 'text/css',
                     'arena_input.mjs': 'text/javascript',
+                    'arena_visuals.mjs': 'text/javascript',
+                    'arena_audio.mjs': 'text/javascript',
+                    'arena_audio_worker.mjs': 'text/javascript',
                     'app.js': 'text/javascript',
                     'sound.js': 'text/javascript',
                     'style.css': 'text/css',
@@ -452,7 +455,9 @@ def handler_for(playground):
                 if not isinstance(body, dict):
                     raise ValueError('Request body must be an object')
                 path = urlparse(self.path).path
-                if path == '/api/human-matches':
+                if path == '/api/human-preview':
+                    self.send(200, opening_preview(body.get('seed')))
+                elif path == '/api/human-matches':
                     self.send(200, playground.start_human_match(body))
                 elif path.startswith('/api/human-matches/') and path.endswith('/tick'):
                     self.send(200, playground.update_human_match(path.split('/')[3], body))

@@ -163,6 +163,9 @@ python web_server.py --port 8765
 - **AI PPS**는 0.25~10 범위에서 경기 중에도 변경할 수 있습니다. 실제 PPS는 보드 아래에 표시하며, 모델 계산 시간과 실행 장치에 따라 목표보다 낮아질 수 있습니다.
 - 조작 설정과 PPS는 브라우저에 저장됩니다. 탭·창을 벗어나면 일시정지하며, **계속하기**를 누르면 3초 후 재개합니다.
 - 모델·속도·시작 버튼은 상단 바에 있으며, **전체화면**으로 필드를 더 넓게 볼 수 있습니다. 홀드와 넥스트는 필드 블록에 가까운 크기로 표시합니다.
+- **시작 전 NEXT 첫 칸**에는 첫 미노를 표시합니다. 3초 카운트다운이 끝나면 그 미노가 나오고 NEXT는 이후 순서로 바뀝니다. 경기 중 일시정지·재개에는 기존 다음 순서를 유지합니다.
+- 필드는 **10×20칸**으로 표시하며, 위쪽에서 생성되는 미노는 필드 바깥의 투명 영역에 그립니다. 입체 블록·격자·흰색 고스트, 하드드롭 궤적과 착지 파편, 줄 삭제 빛과 스핀·콤보 표시를 제공합니다.
+- **조작 설정**에서 효과음 볼륨과 시각 효과(화려하게·가볍게·끄기)를 바꾸고 **효과음 들어보기**로 확인할 수 있습니다. 드롭·스핀·쿼드·콤보·올 클리어에 서로 다른 자체 합성 효과음을 사용합니다.
 
 | 동작 | 기본 키 |
 | --- | --- |
@@ -175,11 +178,13 @@ python web_server.py --port 8765
 
 화면은 `requestAnimationFrame`으로 갱신하고 고정 블록 배경·미리보기를 캐시합니다. AI 추론은 별도 작업에서 실행하며 기존 AI 관전과 같은 모델 로딩·착수 선택 코드를 사용합니다. 하단에는 FPS, 서버 왕복 시간, 키 입력부터 캔버스 그리기까지의 시간이 표시됩니다. 그리기 시간에는 모니터의 실제 표시 지연이 포함되지 않습니다.
 
+효과음은 Web Worker에서 미리 합성해 재사용합니다. 시각 효과는 보드당 파티클 160개로 제한하며, 운영체제의 동작 줄이기 설정에서는 파티클과 화면 반동을 생략합니다.
+
 ```bash
-uv run pytest -q tests/test_human_arena.py tests/test_arena_socket.py tests/test_arena_prediction.py tests/test_web_playback.py tests/test_engine.py
+uv run pytest -q tests/test_human_arena.py tests/test_arena_socket.py tests/test_arena_prediction.py tests/test_arena_presentation.py tests/test_web_playback.py tests/test_engine.py
 ```
 
-브라우저 입력 예측과 Python 엔진을 비교하는 테스트에는 Node.js가 필요합니다. Node.js가 없으면 해당 5개 테스트만 건너뜁니다. 일반 대전 실행에는 Node.js나 프런트엔드 빌드 과정이 필요하지 않습니다.
+브라우저 입력 예측·미리보기·효과음·시각 효과 테스트에는 Node.js가 필요합니다. Node.js가 없으면 해당 8개 테스트만 건너뜁니다. 일반 대전 실행에는 Node.js나 프런트엔드 빌드 과정이 필요하지 않습니다.
 
 > **GPU 가속 안내**: `web_server.py`는 기본값 `--device auto`로 동작해 CUDA/ROCm GPU가 감지되면 자동으로 GPU 추론을 사용합니다(신경망 1수 기준 GPU 약 23ms vs CPU 약 484ms, 약 21배 가속; GPU 미지원 환경은 자동 CPU 폴백). 빠른 실시간 관전·학습·평가를 위해 환경에 맞는 GPU용 PyTorch(NVIDIA CUDA 또는 AMD ROCm) 설치를 권장합니다. 강제 지정 시 `--device cuda` 또는 `--device cpu` 옵션을 사용할 수 있습니다.
 

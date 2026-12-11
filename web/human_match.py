@@ -10,6 +10,7 @@ import time
 from engine.pieces import PieceType, TETROMINO_BLOCKS, SPAWN_COORDS
 from engine.srs_plus import get_kick_table
 from engine.simulator import ReplaySimulator
+from engine.rng import BagGenerator
 from playback import select_battle_move
 from rl_env.fast_board import FastBoard, SEASON2_LEAGUE_RULES
 from rl_env.tetrio_1v1 import PlayerState
@@ -27,6 +28,12 @@ def input_rules():
         'kicks': [[[get_kick_table(PieceType(p), r, t) for t in range(4)]
                    for r in range(4)] for p in range(7)],
     }
+
+
+def opening_preview(seed):
+    if type(seed) is not int or not 0 <= seed < 2**31:
+        raise ValueError('seed must be a nonnegative 31-bit integer')
+    return {'seed': seed, 'queue': [int(p) for p in BagGenerator(seed).peek_next(6)]}
 
 
 def bounded_number(value, name, low, high):
@@ -60,6 +67,7 @@ class LivePlayer(ReplaySimulator):
         self.placements = deque(maxlen=32)
         self.pieces = 0
         self.last_event = None
+        self.recent_events = deque(maxlen=4)
         self.set_handling(handling)
         self.event({'type': 'start'})
 
@@ -78,6 +86,14 @@ class LivePlayer(ReplaySimulator):
         if self.topped_out or self.active_piece == PieceType.NONE:
             return
         sent_before = self.total_sent
+        cells = [[self.active_x + x, self.y_int + y]
+                 for x, y in TETROMINO_BLOCKS[self.active_piece][self.active_rot]]
+        occupied = {tuple(cell) for cell in cells}
+        clear_rows = [y for y, row in enumerate(self.board.grid)
+                      if all(value or (x, y) in occupied for x, value in enumerate(row))]
+        is_pc = bool(clear_rows) and not any(
+            value or (x, y) in occupied for y, row in enumerate(self.board.grid)
+            if y not in clear_rows for x, value in enumerate(row))
         super().lock()
         self.pieces += 1
         placement = self.placements[-1]
@@ -85,7 +101,10 @@ class LivePlayer(ReplaySimulator):
             'id': self.pieces, 'lines': placement['lines_cleared'],
             'spin': placement['tspin_type'], 'piece': int(placement['placed_piece']),
             'attack': placement['attack_sent'], 'sent': self.total_sent - sent_before,
+            'cells': cells, 'clear_rows': clear_rows, 'is_pc': is_pc,
+            'combo': self.current_combo, 'b2b': self.current_b2b,
         }
+        self.recent_events.append(self.last_event)
 
     def as_policy_player(self, seconds):
         player = PlayerState(1, 1, self.rules)
@@ -121,6 +140,7 @@ class LivePlayer(ReplaySimulator):
             'pps': self.pieces / max(seconds, 1),
             'apm': self.total_attack * 60 / max(seconds, 1),
             'topped_out': self.topped_out, 'event': self.last_event,
+            'events': list(self.recent_events),
             'motion': {
                 'x': self.active_x, 'y': self.active_y, 'rot': self.active_rot,
                 'gravity': self.gravity, 'locking': self.locking,
@@ -155,6 +175,7 @@ class HumanMatch:
         self.seconds = 0.0
         self.frame_remainder = 0.0
         self.paused = True
+        self.has_started = False
         self.game_over = False
         self.winner = None
         self.error = None
@@ -286,6 +307,7 @@ class HumanMatch:
                 self.next_ai_time = self.seconds + 1 / pps
             if 'paused' in body and not self.game_over:
                 self.paused = body['paused'] or bool(self.error)
+                self.has_started |= not self.paused
                 self.players[0].release_keys()
                 self.pause_reason = ''
             if not self.paused and not self.game_over:
@@ -331,6 +353,7 @@ class HumanMatch:
     def snapshot(self):
         return {
             'ack': self.last_seq,
+            'has_started': self.has_started,
             'seconds': self.seconds, 'paused': self.paused, 'game_over': self.game_over,
             'winner': self.winner, 'ai_pps': self.ai_pps, 'handling': dict(self.handling),
             'players': [p.snapshot(self.seconds) for p in self.players],

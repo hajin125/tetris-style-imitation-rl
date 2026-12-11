@@ -1,4 +1,11 @@
-import { sound } from "/sound.js";
+import { sound } from "/arena_audio.mjs";
+import {
+  COLORS,
+  PIECE_NAMES,
+  nextPreview,
+  drawMino,
+  ArenaEffects,
+} from "/arena_visuals.mjs";
 import { InputPrediction } from "/arena_input.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -18,6 +25,8 @@ const DEFAULTS = {
   handling: { das_ms: 100, arr_ms: 16, sdf: 20 },
   ai_pps: 2,
   sound: true,
+  volume: 55,
+  effects: "full",
 };
 const LABELS = {
   moveLeft: "왼쪽 이동",
@@ -32,16 +41,6 @@ const LABELS = {
   restart: "새 경기",
 };
 const STORAGE = "5han-human-arena-settings-v1";
-const COLORS = [
-  "#53d5ec",
-  "#efcf65",
-  "#b486ec",
-  "#80d58b",
-  "#f0788e",
-  "#7399ed",
-  "#edab69",
-  "#667d90",
-];
 const PREVIEWS = [
   [
     [0, 1],
@@ -115,6 +114,14 @@ try {
     )
       settings.ai_pps = saved.ai_pps;
     if (typeof saved.sound === "boolean") settings.sound = saved.sound;
+    if (
+      Number.isFinite(saved.volume) &&
+      saved.volume >= 0 &&
+      saved.volume <= 100
+    )
+      settings.volume = saved.volume;
+    if (["full", "light", "off"].includes(saved.effects))
+      settings.effects = saved.effects;
   }
 } catch {
   /* Storage can be unavailable in private browser sessions. */
@@ -146,6 +153,33 @@ let draftKeys = null;
 let binding = null;
 const pressed = new Map();
 const lastEvents = [0, 0];
+let opening = null;
+let countdownBeat = null;
+let finishedSound = false;
+const predictedDrops = new Set();
+const calloutUntil = [0, 0];
+const effects = ["human", "ai"].map(
+  (side) =>
+    new ArenaEffects($(`${side}-effects`), $(`${side}-board`).parentElement),
+);
+
+async function prepareOpening() {
+  const seed = Math.floor(Math.random() * 2147483647);
+  opening = await api("/api/human-preview", { seed });
+  for (const side of ["human", "ai"]) {
+    drawBoard(side);
+    renderPreviews(
+      side,
+      {
+        piece: opening.queue[0],
+        next: opening.queue.slice(1),
+        hold: 7,
+        can_hold: true,
+      },
+      false,
+    );
+  }
+}
 
 function keyName(code) {
   return (
@@ -221,6 +255,7 @@ function resumeGame() {
   releaseKeys();
   control.paused = true;
   countdown = performance.now() + 3000;
+  countdownBeat = null;
   focused = true;
   sound.unlock();
   renderOverlay();
@@ -243,6 +278,14 @@ async function newGame() {
   predictor = null;
   seq = 0;
   lastEvents.fill(0);
+  predictedDrops.clear();
+  finishedSound = false;
+  calloutUntil.fill(0);
+  effects.forEach((fx) => fx.reset());
+  for (const side of ["human", "ai"]) {
+    $(`${side}-callout`).replaceChildren();
+    $(`${side}-board`).parentElement.classList.remove("charged");
+  }
   state = null;
   disconnected = false;
   $("start").disabled = true;
@@ -251,6 +294,8 @@ async function newGame() {
   renderOverlay();
   sound.unlock();
   try {
+    if (previous || !opening) await prepareOpening();
+    await sound.ready;
     if (previous)
       await api(`/api/human-matches/${previous}/tick`, { close: true }).catch(
         () => {},
@@ -259,7 +304,7 @@ async function newGame() {
       "/api/human-matches",
       {
         checkpoint: $("model").value,
-        seed: Math.floor(Math.random() * 2147483647),
+        seed: opening.seed,
         ai_pps: settings.ai_pps,
         handling: settings.handling,
       },
@@ -315,6 +360,7 @@ function connectStream(id) {
       lastPacket = now;
       if (Number.isFinite(data.echo)) roundTrip = now - data.echo;
       state = data.state;
+      presentEvents();
       if (!ready) predictor.pending = [];
       predictor.reconcile(
         state.players[0],
@@ -383,32 +429,36 @@ function pump() {
 
 function input(event) {
   const now = performance.now();
+  const before = predictor?.view();
+  const prior = before && {
+    active: before.active.map((c) => [...c]),
+    ghost: before.ghost.map((c) => [...c]),
+    piece: before.piece,
+    pieces: before.pieces,
+    hold: before.hold,
+    rot: before.motion.rot,
+    x: before.motion.x,
+  };
   predictor?.input(event, seq, now);
+  if (event.type === "keydown" && prior) {
+    const after = predictor.view();
+    if (event.key === "hardDrop" && after.pieces > prior.pieces) {
+      effects[0].drop(prior.active, prior.ghost, prior.piece, now);
+      predictedDrops.add(after.pieces);
+      sound.play("drop", 1, -0.35);
+    } else if (event.key === "hold" && after.hold !== prior.hold)
+      sound.play("hold", 1, -0.35);
+    else if (event.key.startsWith("rotate") && after.motion.rot !== prior.rot)
+      sound.play("rotate", 1, -0.35);
+    else if (after.motion.x !== prior.x) sound.play("move", 1, -0.35);
+  }
   queue.push(event);
   if (event.type === "keydown") inputPaintAt = now;
   dirty = true;
   pump();
 }
 
-function drawBlock(ctx, x, y, size, color, ghost = false) {
-  if (ghost) {
-    ctx.fillStyle = color + "18";
-    ctx.fillRect(x + 1, y + 1, size - 2, size - 2);
-    ctx.strokeStyle = color + "85";
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(x + 2, y + 2, size - 4, size - 4);
-    return;
-  }
-  const gradient = ctx.createLinearGradient(x, y, x, y + size);
-  gradient.addColorStop(0, color);
-  gradient.addColorStop(1, color + "b8");
-  ctx.fillStyle = gradient;
-  ctx.fillRect(x + 1, y + 1, size - 2, size - 2);
-  ctx.fillStyle = "#ffffff38";
-  ctx.fillRect(x + 2, y + 2, size - 4, 2);
-  ctx.fillStyle = "#00000025";
-  ctx.fillRect(x + 2, y + size - 4, size - 4, 2);
-}
+const drawBlock = drawMino;
 
 // The engine keeps 40 rows, but only rows 0..19 belong to the visible field.
 const VISIBLE_ROWS = 20;
@@ -443,13 +493,20 @@ function drawBoard(side, player) {
     layer.key = key;
     const bg = layer.image.getContext("2d");
     bg.setTransform(2, 0, 0, 2, 0, 0);
-    bg.fillStyle = "#090f18";
+    bg.fillStyle = "#100f1c";
     bg.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
-    bg.fillStyle = "#141f2c";
-    for (let y = 0; y < VISIBLE_ROWS; y++) {
-      for (let x = 0; x < 10; x++)
-        bg.fillRect(x * cell + 14, y * cell + 14, 1.5, 1.5);
+    bg.strokeStyle = "#c9c7e01b";
+    bg.lineWidth = 0.65;
+    bg.beginPath();
+    for (let x = 1; x < 10; x++) {
+      bg.moveTo(x * cell, 0);
+      bg.lineTo(x * cell, BOARD_HEIGHT);
     }
+    for (let y = 1; y < VISIBLE_ROWS; y++) {
+      bg.moveTo(0, y * cell);
+      bg.lineTo(BOARD_WIDTH, y * cell);
+    }
+    bg.stroke();
     if (player)
       for (let y = 0; y < VISIBLE_ROWS; y++) {
         for (let x = 0; x < 10; x++) {
@@ -467,7 +524,7 @@ function drawBoard(side, player) {
   }
   ctx.drawImage(layer.image, 0, 0, BOARD_WIDTH, BOARD_HEIGHT);
   if (player) {
-    if (side === "human") {
+    if (side === "human" && state?.has_started) {
       for (const [x, y] of player.ghost)
         drawBlock(
           ctx,
@@ -486,6 +543,23 @@ function drawBoard(side, player) {
           COLORS[player.piece],
         );
     }
+  }
+  const spawn = $(`${side}-spawn`).getContext("2d");
+  spawn.clearRect(0, 0, 300, 60);
+  if (player && side === "human" && state?.has_started) {
+    // Fit a wholly hidden spawn in the floating preview above the 20-row field.
+    const offset = player.active.every((c) => c[1] >= 20)
+      ? Math.max(0, ...player.active.map((c) => c[1] - 21))
+      : 0;
+    for (const [x, y] of player.active)
+      if (y >= 20)
+        drawBlock(
+          spawn,
+          x * cell,
+          (21 - y + offset) * cell,
+          cell,
+          COLORS[player.piece],
+        );
   }
 }
 
@@ -511,8 +585,9 @@ function drawPreview(ctx, piece, top, faded = false) {
 }
 
 const previewKeys = new Map();
-function renderPreviews(side, player) {
-  const key = `${player.hold}/${player.can_hold}/${player.next.join(",")}`;
+function renderPreviews(side, player, begun = Boolean(state?.has_started)) {
+  const nextPieces = nextPreview(player, begun);
+  const key = `${player.hold}/${player.can_hold}/${nextPieces.join(",")}/${begun}`;
   if (previewKeys.get(side) === key) return;
   previewKeys.set(side, key);
   const hold = $(`${side}-hold`).getContext("2d");
@@ -520,7 +595,20 @@ function renderPreviews(side, player) {
   drawPreview(hold, player.hold, 10, !player.can_hold);
   const next = $(`${side}-next`).getContext("2d");
   next.clearRect(0, 0, 144, 440);
-  player.next.forEach((piece, i) => drawPreview(next, piece, 8 + i * 84));
+  if (!begun) {
+    next.fillStyle = "#80edc314";
+    next.fillRect(0, 0, 144, 76);
+    next.strokeStyle = "#b7ffdf88";
+    next.strokeRect(1, 1, 142, 74);
+  }
+  nextPieces.forEach((piece, i) => drawPreview(next, piece, 8 + i * 84));
+  $(`${side}-next`).dataset.pieces = nextPieces
+    .map((p) => PIECE_NAMES[p])
+    .join(",");
+  $(`${side}-next`).setAttribute(
+    "aria-label",
+    `${side === "human" ? "내" : "AI"} ${begun ? "다음" : "시작 전"} 블록: ${nextPieces.map((p) => PIECE_NAMES[p]).join(", ")}`,
+  );
 }
 
 function renderPlayer(side, player, index) {
@@ -534,20 +622,66 @@ function renderPlayer(side, player, index) {
   $(`${side}-garbage`).style.height = `${Math.min(100, player.pending * 5)}%`;
   $(`${side}-incoming`).hidden = !player.pending;
   $(`${side}-incoming`).textContent = `+${player.pending}`;
-  const event = player.event;
-  if (event && event.id > lastEvents[index]) {
-    lastEvents[index] = event.id;
-    const pan = index === 0 ? -0.45 : 0.45;
-    if (event.lines) {
-      sound.playClear(event.lines, event.spin, false, pan);
-      sound.playCombo(player.combo, pan);
-      const wrap = $(`${side}-board`).parentElement;
-      wrap.classList.remove("flash");
-      requestAnimationFrame(() => wrap.classList.add("flash"));
-    } else if (index === 0) sound.playHardDrop(pan);
-    $(`${side}-callout`).textContent = event.lines
-      ? `${event.spin ? "SPIN " : ""}${["", "SINGLE", "DOUBLE", "TRIPLE", "QUAD"][event.lines]}${event.sent ? " +" + event.sent : ""}`
-      : "";
+  effects[index].charge = player.b2b;
+  $(`${side}-board`).parentElement.classList.toggle("charged", player.b2b >= 4);
+}
+
+function presentEvents() {
+  const now = performance.now();
+  state.players.forEach((player, i) => {
+    const side = i === 0 ? "human" : "ai",
+      pan = i === 0 ? -0.35 : 0.55;
+    for (const event of player.events || (player.event ? [player.event] : [])) {
+      if (event.id <= lastEvents[i]) continue;
+      lastEvents[i] = event.id;
+      if (i !== 0 || !predictedDrops.delete(event.id)) {
+        effects[i].drop(null, event.cells, event.piece, now);
+        sound.play("drop", 1, pan);
+      }
+      if (event.lines) {
+        effects[i].clear(event, now);
+        sound.play(
+          event.is_pc
+            ? "pc"
+            : event.spin
+              ? "spin"
+              : event.lines >= 4
+                ? "quad"
+                : "clear",
+          event.lines,
+          pan,
+        );
+        if (event.combo >= 1)
+          sound.play("combo", Math.min(12, event.combo), pan, 0.025);
+        if (event.b2b >= 4)
+          sound.play("charge", Math.min(12, event.b2b), pan, 0.045);
+        const callout = $(`${side}-callout`);
+        callout.replaceChildren();
+        const spin = document.createElement("span");
+        spin.className = "spin-label";
+        spin.textContent = event.spin
+          ? `${PIECE_NAMES[event.piece]}-SPIN${event.spin === "mini" ? " MINI" : ""}`
+          : "";
+        const title = document.createElement("strong");
+        title.textContent = event.is_pc
+          ? "ALL CLEAR"
+          : ["", "SINGLE", "DOUBLE", "TRIPLE", "QUAD"][event.lines];
+        const attack = document.createElement("span");
+        attack.className = "attack-label";
+        attack.textContent = event.sent ? `+${event.sent} ATTACK` : "";
+        callout.append(spin, title, attack);
+        callout.classList.remove("callout-pop");
+        void callout.offsetWidth;
+        callout.classList.add("callout-pop");
+        calloutUntil[i] = now + 1500;
+      }
+    }
+  });
+  for (const id of predictedDrops)
+    if (id < state.players[0].pieces - 4) predictedDrops.delete(id);
+  if (state.game_over && !finishedSound) {
+    finishedSound = true;
+    sound.play(state.winner === "human" ? "pc" : "ko");
   }
 }
 
@@ -567,6 +701,7 @@ function renderState() {
 
 function renderOverlay() {
   const overlay = $("overlay");
+  overlay.classList.toggle("pregame", !state?.has_started && !state?.game_over);
   const requestedPause = control.paused === true;
   overlay.hidden = Boolean(
     state &&
@@ -589,7 +724,7 @@ function renderOverlay() {
             ? "PAUSED"
             : "READY";
   let title = "준비됐나요?";
-  let detail = "상단에서 모델과 속도를 선택하세요.";
+  let detail = "NEXT 첫 칸의 미노부터 시작합니다.";
   let action = "대전 시작";
   if (starting) {
     title = "모델을 불러오는 중";
@@ -610,7 +745,9 @@ function renderOverlay() {
     title = String(
       Math.max(1, Math.ceil((countdown - performance.now()) / 1000)),
     );
-    detail = "키보드에 손을 올려 주세요.";
+    detail = state?.has_started
+      ? "키보드에 손을 올려 주세요."
+      : "NEXT 맨 위가 첫 미노입니다.";
   } else if (state) {
     title = state.error ? "경기가 중단됐습니다" : "잠시 쉬어가기";
     detail = state.error
@@ -662,6 +799,10 @@ function openSettings() {
   binding = null;
   renderBindings();
   fillHandling(settings.handling);
+  $("sfx-volume").value = settings.volume;
+  $("volume-value").textContent = `${settings.volume}%`;
+  $("effects-mode").value = settings.effects;
+  $("sound-preview").disabled = !settings.sound;
   $("binding-message").textContent = "";
   $("settings").showModal();
 }
@@ -739,7 +880,6 @@ document.addEventListener("keydown", (event) => {
     return;
   pressed.set(event.code, action);
   input({ key: action, type: "keydown" });
-  if (action === "hold") sound.playHold(-0.45);
 });
 
 document.addEventListener("keyup", (event) => {
@@ -819,6 +959,9 @@ $("reset-settings").onclick = () => {
   binding = null;
   renderBindings();
   fillHandling(DEFAULTS.handling);
+  $("sfx-volume").value = DEFAULTS.volume;
+  $("volume-value").textContent = `${DEFAULTS.volume}%`;
+  $("effects-mode").value = DEFAULTS.effects;
 };
 $("settings-form").onsubmit = (event) => {
   event.preventDefault();
@@ -828,6 +971,12 @@ $("settings-form").onsubmit = (event) => {
     arr_ms: $("arr").valueAsNumber,
     sdf: $("instant-drop").checked ? 41 : $("sdf").valueAsNumber,
   };
+  settings.volume = $("sfx-volume").valueAsNumber;
+  settings.effects = $("effects-mode").value;
+  updateSound();
+  effects.forEach((fx) => {
+    fx.mode = settings.effects;
+  });
   control.handling = settings.handling;
   binding = null;
   saveSettings();
@@ -835,7 +984,7 @@ $("settings-form").onsubmit = (event) => {
 };
 function updateSound() {
   sound.setEnabled(settings.sound);
-  sound.setVolume(0.3);
+  sound.setVolume(settings.volume / 100);
   $("sound").textContent = settings.sound ? "소리 켜짐" : "소리 꺼짐";
   $("sound").setAttribute("aria-pressed", String(settings.sound));
 }
@@ -845,6 +994,14 @@ $("sound").onclick = () => {
   updateSound();
   saveSettings();
 };
+$("sfx-volume").oninput = () => {
+  $("volume-value").textContent = `${$("sfx-volume").value}%`;
+};
+$("sound-preview").onclick = () => {
+  sound.setVolume($("sfx-volume").valueAsNumber / 100);
+  sound.preview();
+};
+$("settings").addEventListener("close", updateSound);
 
 function animate(now) {
   if (lastFrame && now - lastFrame < 100)
@@ -883,7 +1040,19 @@ function animate(now) {
     }
     dirty = false;
   }
+  effects.forEach((fx, i) => {
+    fx.render(now);
+    if (calloutUntil[i] && now > calloutUntil[i]) {
+      $(`${i === 0 ? "human" : "ai"}-callout`).replaceChildren();
+      calloutUntil[i] = 0;
+    }
+  });
   if (countdown !== null) {
+    const beat = Math.max(0, Math.ceil((countdown - now) / 1000));
+    if (beat !== countdownBeat) {
+      countdownBeat = beat;
+      sound.play(beat ? "count" : "go");
+    }
     if (now >= countdown) {
       countdown = null;
       control.paused = false;
@@ -896,6 +1065,24 @@ function animate(now) {
 }
 renderKeyHelp();
 updateSound();
+effects.forEach((fx) => {
+  fx.mode = settings.effects;
+});
+const readyLayout = new ResizeObserver(() => {
+  const board = $("human-board").getBoundingClientRect(),
+    arena = document.querySelector(".arena").getBoundingClientRect();
+  $("overlay").style.setProperty(
+    "--ready-x",
+    `${board.left - arena.left + 10}px`,
+  );
+  $("overlay").style.setProperty(
+    "--ready-y",
+    `${board.top - arena.top + board.height * 0.43}px`,
+  );
+  $("overlay").style.setProperty("--ready-width", `${board.width - 20}px`);
+});
+readyLayout.observe(document.querySelector(".arena"));
+readyLayout.observe($("human-board"));
 drawBoard("human");
 drawBoard("ai");
 setInterval(pump, 250); // Heartbeat only; keyboard events send immediately.
@@ -919,6 +1106,8 @@ try {
   )
     $("model").value = "release_models/bc_rl_5han_seed42.pt";
   $("device").textContent = `${data.device.toUpperCase()} · LOCAL`;
+  await prepareOpening();
+  renderOverlay();
   $("start").disabled = false;
   $("overlay-action").disabled = false;
 } catch (error) {

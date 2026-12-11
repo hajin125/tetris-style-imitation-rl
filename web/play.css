@@ -1,15 +1,15 @@
 @charset "UTF-8";
 :root {
   color-scheme: dark;
-  --bg: #0b1017;
+  --bg: #100e19;
   --line: #25313f;
   --text: #edf2f8;
   --muted: #8496a9;
-  --mint: #80edc3;
-  --amber: #f4bc72;
+  --mint: #73f5d3;
+  --amber: #e5a6ff;
   /* Preserve block size; the 20-row canvas is two cells shorter than before. */
   --board-width: min(
-    calc((100dvh - 214px) / 2.2),
+    calc((100dvh - 218px) / 2.2),
     calc((100vw - 120px) / 3.6),
     420px
   );
@@ -21,7 +21,8 @@
 body {
   margin: 0;
   background:
-    radial-gradient(ellipse at 50% 0, #182a354f, transparent 65%), var(--bg);
+    radial-gradient(ellipse at 0% 50%, #5e294d58, transparent 65%),
+    radial-gradient(ellipse at 100% 40%, #16425350, transparent 60%), var(--bg);
   color: var(--text);
   font:
     14px "Segoe UI",
@@ -690,5 +691,198 @@ dialog::backdrop {
   }
   .garbage-track > div {
     transition: none;
+  }
+}
+
+/* Arcade presentation: crisp rails, bevelled cells, and bounded canvas effects. */
+.fields {
+  padding-top: calc(var(--board-width) * 0.2 + 6px);
+}
+.player {
+  display: flex;
+  flex-direction: column;
+}
+.field-layout {
+  order: 1;
+}
+.player-name {
+  order: 2;
+  height: 26px;
+  margin-top: 8px;
+  padding-bottom: 0;
+}
+.stats {
+  order: 3;
+}
+.player-name h2 {
+  font-size: 18px;
+  letter-spacing: 1px;
+}
+.player-name .eyebrow {
+  display: none;
+}
+.board-wrap {
+  border: 1.5px solid #e7e6efbb;
+  border-top: 0;
+  background: #100f1c;
+  box-shadow: 0 16px 45px #0006;
+}
+.board-wrap.charged {
+  border-color: #76ffdf;
+  box-shadow:
+    0 0 18px #57ffc52a,
+    0 16px 45px #0006;
+}
+.spawn-layer {
+  position: absolute;
+  width: 100%;
+  height: auto;
+  left: 0;
+  bottom: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+.effects-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+.hold-box,
+.next-rail {
+  border: 1px solid #e7e6efb3;
+  background: #17131fc9;
+}
+.hold-box {
+  padding-bottom: 5px;
+}
+.rail-label {
+  background: #eeedf4;
+  color: #17131f;
+  text-align: left;
+  padding: 3px 8px;
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.chain {
+  margin-top: 22px;
+}
+.chain span {
+  font-size: 11px;
+}
+.chain strong {
+  font-size: 34px;
+  text-shadow: 0 0 16px #73f5d322;
+}
+.callout {
+  margin-top: 8px;
+  min-height: 72px;
+  text-align: right;
+}
+.callout span,
+.callout strong {
+  display: block;
+}
+.spin-label {
+  color: #ce85ff;
+  font:
+    13px/1.6 Consolas,
+    monospace;
+  letter-spacing: 1.5px;
+}
+.callout strong {
+  color: #fff;
+  font:
+    500 clamp(14px, 1.6vw, 28px) / 1.25 "Segoe UI",
+    sans-serif;
+  letter-spacing: 1px;
+}
+.attack-label {
+  color: #ffe78d;
+  font:
+    13px/1.6 Consolas,
+    monospace;
+}
+.callout-pop {
+  animation: callout-pop 0.24s ease-out;
+}
+@keyframes callout-pop {
+  from {
+    transform: translateY(5px) scale(1.08);
+    opacity: 0.3;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.incoming {
+  font-size: 20px;
+  background: #55172fe8;
+  border-color: #ff507b;
+  z-index: 4;
+}
+.garbage-track {
+  left: -8px;
+  width: 5px;
+}
+.overlay.pregame {
+  position: absolute;
+  inset: 0;
+  background: none;
+  backdrop-filter: none;
+  pointer-events: none;
+}
+.overlay.pregame > div {
+  position: absolute;
+  top: var(--ready-y, 40%);
+  left: var(--ready-x, 15%);
+  width: var(--ready-width, 240px);
+  transform: translateY(-50%);
+  padding: 22px 10px;
+  background: #171321e8;
+  border: 1px solid #beb2d733;
+  border-radius: 5px;
+  pointer-events: auto;
+}
+.overlay.pregame h2 {
+  font-size: clamp(23px, 2.4vw, 38px);
+}
+.overlay.pregame p:not(.eyebrow) {
+  font-size: 11px;
+  line-height: 1.7;
+}
+.overlay.pregame .primary {
+  min-width: 0;
+}
+.av-settings {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  gap: 12px 18px;
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 20px;
+  font-size: 12px;
+}
+.av-settings output {
+  color: var(--mint);
+  padding-left: 10px;
+}
+.av-settings input[type="range"] {
+  width: 100%;
+  accent-color: var(--mint);
+}
+.av-settings button {
+  grid-column: 2;
+  font-size: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .callout-pop {
+    animation: none;
   }
 }

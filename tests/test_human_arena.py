@@ -9,7 +9,7 @@ import pytest
 
 from engine.pieces import PieceType
 from rl_env.tetrio_1v1 import HeuristicOpponent
-from web.human_match import HumanMatch
+from web.human_match import HumanMatch, opening_preview
 from web_server import LocalHTTPServer, Playground, handler_for
 
 
@@ -52,6 +52,23 @@ def press(key):
 
 def release(key):
     return {'type': 'keyup', 'key': key}
+
+
+@pytest.mark.parametrize('seed', [0, 42, 123456, 2**31 - 1])
+def test_opening_preview_matches_first_spawn_and_unchanged_queue(seed):
+    preview = opening_preview(seed)
+    game = HumanMatch(HeuristicOpponent('aggro'), {}, seed=seed, executor=ImmediateExecutor())
+    ready = game.snapshot()
+    assert not ready['has_started']
+    for player in ready['players']:
+        assert preview['queue'] == [player['piece'], *player['next']]
+    playing = game.update({'seq': 0, 'paused': False})
+    assert playing['has_started']
+    assert playing['players'][0]['piece'] == preview['queue'][0]
+    assert playing['players'][0]['next'] == preview['queue'][1:]
+    paused = game.update({'seq': 1, 'paused': True})
+    assert paused['has_started']
+    game.close()
 
 
 def test_das_arr_zero_and_release(match):
@@ -179,6 +196,9 @@ def test_live_combat_cancels_sends_and_receives_garbage(match):
     tick(game, clock, events=[press('hardDrop')])
     assert human.total_lines == 4 and not human.pending
     assert human.total_sent > 0
+    assert human.last_event['clear_rows'] == [0, 1, 2, 3]
+    assert sorted(human.last_event['cells']) == [[4, 0], [4, 1], [4, 2], [4, 3]]
+    assert human.last_event['is_pc']
     assert sum(g['amt'] for g in ai.pending) == human.total_sent
     # Garbage is delayed and enters on a non-clearing lock.
     ai.time = 100
@@ -232,6 +252,9 @@ def test_human_match_http_and_play_page(tmp_path):
         assert b'/play.js' in request('/play')
         assert b'drawBoard' in request('/play.js')
         assert b'--mint' in request('/play.css')
+        assert b'synthesize' in request('/arena_audio_worker.mjs')
+        preview = json.loads(request('/api/human-preview', {'seed': 42}))
+        assert len(preview['queue']) == 6
         created = json.loads(request('/api/human-matches', {'checkpoint': 'heuristic_aggro'}))
         path = f"/api/human-matches/{created['match_id']}/tick"
         body = {'seq': 0, 'paused': False, 'events': [press('hardDrop')]}
